@@ -1,0 +1,146 @@
+// 배치·순위·명단 읽기 시험 (가짜 학생): node tools/test-place.js
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+const XLSX = require('../src/lib/xlsx.full.min.js');
+const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
+const body = src.slice(0, src.indexOf('// ================= 시작 =================')) + `
+;render = () => {}; toast = m => { last = m; }; persist = () => {}; let last = '';
+return { adoptState, runPlace, className, classNo, plus, genderRanks, importFiles, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, get S() { return S; }, get last() { return last; } };`;
+const any = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : any), apply: () => any, set: () => true });
+const asked = [];
+const app = new Function('document', 'window', 'localStorage', 'XLSX', 'confirm', 'prompt', 'setTimeout', 'clearTimeout', body)(
+  any, any, { getItem: () => null, setItem() {} }, XLSX, () => true, (m, d) => { asked.push(m); return d; }, () => 0, () => {});
+
+function make(sizes) {
+  const out = [];
+  sizes.forEach(([b, g], i) => {
+    let no = 0;
+    for (const [G, n] of [['남', b], ['여', g]]) for (let k = 1; k <= n; k++) out.push({ id: `${i + 1}${G}${k}`, oldClass: i + 1, oldNo: ++no, name: `가짜${i + 1}${G}${k}`, gender: G });
+  });
+  return out;
+}
+const at = id => app.className(app.S.students.find(s => s.id === id).newClass);
+const load = (students, more) => app.adoptState({ v: 3, students, ...more });
+const ranks = (key = 'learnRank') => app.S.students.map(s => s[key]);
+
+// 1) 1반 남 가·여 나, 2반 남 나·여 다 … 7반 남 사·여 가 — 인원이 달라도 같다
+for (const sizes of [Array(7).fill([13, 12]), [[13, 12], [12, 13], [14, 11], [13, 12], [12, 12], [13, 13], [14, 12]]]) {
+  load(make(sizes), { settings: { numClasses: 7 } });
+  app.runPlace();
+  const got = sizes.map((_, i) => at(`${i + 1}남1`) + at(`${i + 1}여1`));
+  assert.deepStrictEqual(got, ['가나', '나다', '다라', '라마', '마바', '바사', '사가']);
+  assert.strictEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map(k => at(`2남${k}`)).join(''), '나다라마바사가가사');
+  assert(app.S.students.every(s => s.newClass === s.snakeClass), '자동으로 옮긴 학생이 없어야 한다');
+  const n = Array.from({ length: 7 }, (_, c) => app.S.students.filter(s => s.newClass === c).length);
+  console.log('시작 반', got.join(' '), '| 반별 인원', n.join(' '));
+}
+
+// 2) 번호순은 순위를 매겨도 그대로, 성적순은 순위를 따른다. 고정한 학생은 그대로
+const before = app.S.students.map(s => s.newClass).join();
+for (let c = 1; c <= 7; c++) { const cl = app.S.students.filter(s => s.oldClass === c); cl.forEach((s, i) => { s.learnRank = cl.length - i; s.diffRank = i + 1; }); }
+app.runPlace();
+assert.strictEqual(app.S.students.map(s => s.newClass).join(), before);
+app.S.settings.placeBy = 'learn';
+const pin = app.S.students[5]; pin.locked = true; pin.newClass = 6;
+app.runPlace();
+assert.strictEqual(at('3여11'), '라'); // 3반 1위는 맨 끝 번호 여학생
+assert.strictEqual(at('3남14'), '다'); // 3반 남학생 가운데 1위 (반 전체 12위)
+assert.strictEqual(pin.newClass, 6);
+assert.deepStrictEqual([app.genderRanks()['3여11'], app.genderRanks()['3남14']], [1, 1]);
+
+// 3) 누르는 순서대로 순위: 지우면 그 순위가 비고, 다음에 누른 학생이 그 자리에 들어간다
+load(make([[14, 12]]));
+const click = i => { const s = app.S.students[i]; s.learnRank = s.learnRank == null ? app.nextRank(1, 'learnRank') : null; return s.learnRank; };
+assert.deepStrictEqual([7, 3, 20].map(click), [1, 2, 3]);
+assert.strictEqual(click(3), null);
+assert.strictEqual(click(5), 2);
+assert.strictEqual(click(3), 4);
+for (let i = 0; i < 26; i++) if (app.S.students[i].learnRank == null) click(i);
+assert.deepStrictEqual([...ranks()].sort((a, b) => a - b), Array.from({ length: 26 }, (_, i) => i + 1));
+
+// 4) 숫자로 적기: 겹치면 한 칸씩 밀고, 언제나 겹치지 않는다
+load(make([[5, 0]]));
+const st = app.S.students;
+const set = (i, v) => app.setRank(st[i], 'learnRank', v);
+set(0, 4); set(1, 1);
+assert.deepStrictEqual(ranks(), [4, 1, null, null, null]); // 종이를 보고 띄엄띄엄 적어도 그대로
+assert.strictEqual(set(2, 4), 1);
+assert.deepStrictEqual(ranks(), [5, 1, 4, null, null]);
+assert.strictEqual(set(3, 5), 2); // 뒤에 빈자리가 없으면 앞으로
+assert.deepStrictEqual(ranks(), [4, 1, 3, 5, null]);
+set(4, 2); set(3, 1); // 5위 → 1위
+assert.deepStrictEqual(ranks(), [5, 2, 4, 1, 3]);
+set(3, 4); // 1위 → 4위: 사이는 앞으로 당긴다
+assert.deepStrictEqual(ranks(), [5, 1, 3, 4, 2]);
+app.leaveClass(st[1]); st.splice(1, 1);
+assert.deepStrictEqual(ranks(), [4, 2, 3, 1]);
+
+// 5) 예전 작업: 남녀 따로 매긴 순위는 반 전체로, 점수는 높은 순으로. 번호순으로 채워 둔 순위와 생년월일·연락처는 버린다
+const old = make([[2, 2]]).map((s, i) => ({ ...s, birth: '2016.01.01', phone: '010-0000-0000', learnRank: i % 2 + 1, diffRank: i % 2 + 1, newClass: 2, snakeClass: 1 }));
+const r = app.adoptState({ v: 1, settings: { numClasses: 4, wLearn: 3 }, defaulted: { '1|남|diffRank': true, '1|여|diffRank': true }, students: old });
+assert.deepStrictEqual([ranks(), ranks('diffRank'), r.refit], [[1, 3, 2, 4], [null, null, null, null], true]);
+assert(app.S.students.every(s => !('birth' in s) && !('phone' in s) && s.newClass === 2));
+assert(!/2016|010-/.test(JSON.stringify(app.S)));
+app.adoptState({ v: 2, students: make([[3, 0]]).map((s, i) => ({ ...s, learnScore: [70, 95, 70][i], diffScore: null })) });
+assert.deepStrictEqual([ranks(), ranks('diffRank')], [[2, 1, 3], [null, null, null]]);
+
+// 6) 반·숫자 읽기
+assert.deepStrictEqual(['3', 3, '3반', '4학년 3반', '4-3', '', '가', 0].map(app.classNo), [3, 3, 3, 3, 3, null, null, null]);
+assert.deepStrictEqual(['85', 85.5, '85 점', '3위', 0, '', '상', '-3', null].map(app.plus), [85, 85.5, 85, 3, 0, null, null, null, null]);
+
+// 7) 예시 자료: 반마다 1위부터 빠짐없이
+load(app.makeSample().students);
+for (const c of [1, 2, 3, 4]) for (const k of ['learnRank', 'diffRank']) {
+  const v = app.S.students.filter(s => s.oldClass === c).map(s => s[k]).sort((a, b) => a - b);
+  assert.deepStrictEqual(v, v.map((_, i) => i + 1));
+}
+
+// 8) 엑셀 올리기
+(async () => {
+  const file = (name, sheets) => {
+    const wb = XLSX.utils.book_new();
+    for (const [n, rows] of sheets) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), n);
+    return { name, arrayBuffer: async () => XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) };
+  };
+  const head = ['번호', '이름', '성별', '생년월일', '성적점수', '생활지도곤란도순위', '학부모연락처'];
+  app.adoptState({ v: 3 });
+  await app.importFiles([
+    file('가.xlsx', [['Sheet1', [head, [1, '가짜가', '남', '2016.01.01', 90, 2, '010-1'], [2, '가짜하', '여', '', 95, 1, '010-2']]], ['작성 안내', [['칸', '필수'], ['이름', '○'], ['성별', '○']]]]),
+    file('나.xlsx', [['Sheet1', [head, [1, '가짜나', '여', '', '상', 1, '']]]]),
+    file('4-5 명단.xlsx', [['Sheet1', [head, [1, '가짜다', '남', '', '', '', '']]]]),
+  ]);
+  assert.deepStrictEqual(app.S.students.map(s => [s.name, s.oldClass, s.learnRank, s.diffRank]), [['가짜가', 1, 2, 2], ['가짜하', 1, 1, 1], ['가짜나', 2, null, 1], ['가짜다', 5, null, null]]);
+  assert.strictEqual(asked.length, 2); // 반 칸이 없는 파일은 파일마다 따로 묻고, 안내 시트는 읽지 않는다
+  assert(/숫자가 아닌 순위 1칸/.test(app.last) && /높은 점수부터 1위/.test(app.last));
+  assert(!/2016|010-/.test(JSON.stringify([app.S, app.form1Blocks(1), app.form2Blocks(0)])));
+
+  // 9) 배치한 뒤 순위를 채운 명단을 다시 올려도 배치·고정·관계가 남는다
+  app.S.settings.numClasses = 4;
+  app.runPlace();
+  const [ga, ha] = app.S.students;
+  ga.newClass = 3; ga.locked = true;
+  app.S.relations.push({ id: 'r', a: ga.id, b: app.S.students[2].id, type: 'apart' });
+  await app.importFiles([file('1반.xlsx', [['Sheet1', [['번호', '이름', '성별', '성적순위'], [1, '가짜가', '남', 1], [2, '새 학생', '여', 2]]]])]);
+  const now = app.S.students.find(s => s.name === '가짜가');
+  assert.deepStrictEqual([now.id, now.newClass, now.locked, now.learnRank], [ga.id, 3, true, 1]);
+  assert.strictEqual(app.S.students.find(s => s.name === '새 학생').newClass, null);
+  assert(!app.S.students.some(s => s.id === ha.id));
+  assert.strictEqual(app.S.relations.length, 1);
+
+  // 10) 기본 설정에서 고른 현재 반: 반이 안 적힌 명단은 묻지 않고 그 반으로, 적혀 있으면 적힌 대로. 두 번째 파일은 묻는다
+  const plain = n => [['Sheet1', [['번호', '이름', '성별'], [1, n, '남']]]];
+  const classes = () => app.S.students.map(s => s.name + s.oldClass).join();
+  const fresh = () => { app.adoptState({ v: 3, settings: { curClass: 3 } }); asked.length = 0; };
+  fresh();
+  await app.importFiles([file('명단.xlsx', plain('가짜가'))]);
+  assert.deepStrictEqual([classes(), asked.length], ['가짜가3', 0]);
+  fresh();
+  await app.importFiles([file('명단.xlsx', plain('가짜가')), file('명단2.xlsx', plain('가짜나'))]);
+  assert.deepStrictEqual([classes(), asked.length], ['가짜가3,가짜나4', 1]);
+  fresh();
+  await app.importFiles([file('1반.xlsx', plain('가짜가'))]);
+  assert.deepStrictEqual([classes(), asked.length], ['가짜가1', 0]);
+  assert(/현재 반은 3반인데, 파일에 적힌 대로 1반/.test(app.last));
+  console.log('모두 통과');
+})().catch(e => { console.error(e); process.exit(1); });
