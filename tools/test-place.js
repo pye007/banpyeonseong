@@ -6,7 +6,7 @@ const XLSX = require('../src/lib/xlsx.full.min.js');
 const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
 const body = src.slice(0, src.indexOf('// ================= 시작 =================')) + `
 ;render = () => {}; toast = m => { last = m; }; persist = () => {}; let last = '';
-return { adoptState, runPlace, className, classNo, plus, genderRanks, importFiles, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, get S() { return S; }, get last() { return last; } };`;
+return { adoptState, runPlace, className, classNo, plus, genderRanks, importFiles, totals, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, get S() { return S; }, get last() { return last; } };`;
 const any = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : any), apply: () => any, set: () => true });
 const asked = [];
 const app = new Function('document', 'window', 'localStorage', 'XLSX', 'confirm', 'prompt', 'setTimeout', 'clearTimeout', body)(
@@ -95,6 +95,10 @@ for (const c of [1, 2, 3, 4]) for (const k of ['learnRank', 'diffRank']) {
   const v = app.S.students.filter(s => s.oldClass === c).map(s => s[k]).sort((a, b) => a - b);
   assert.deepStrictEqual(v, v.map((_, i) => i + 1));
 }
+
+// 합산 점수: 성적 1위 40점 → 마지막 0점, 곤란도 1위 0점 → 마지막 60점. 하나라도 비면 없다
+load(make([[3, 2]]).map((s, i) => ({ ...s, learnRank: [1, 5, 3, 2, 4][i], diffRank: [5, 1, 3, null, 2][i] })));
+assert.deepStrictEqual(app.S.students.map(s => app.totals()[s.id]), [100, 0, 50, undefined, 25]);
 
 // 8) 엑셀 올리기
 (async () => {

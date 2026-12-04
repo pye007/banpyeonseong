@@ -227,6 +227,8 @@ table.t input.rkin { text-align: center; font-weight: 700; font-variant-numeric:
 .pt { font-size: 11px; color: var(--ink2); font-variant-numeric: tabular-nums; }
 .pt b { font-size: 12px; color: var(--ink); }
 .card .memo { font-size: 11px; color: var(--ink2); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tot { color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.card .tot { font-size: 12px; }
 .pin { font-size: 11px; }
 .moved { font-size: 10px; color: var(--accent); font-weight: 700; }
 

@@ -16,8 +16,8 @@ const BAL_TAGS = ['생활지도', '학습부진', '특수학급', '다문화', '
 const GENDERS = ['남', '여'];
 // 반 전체(남녀 함께) 순위. score 는 엑셀이나 예전 작업에 점수로 적힌 것을 순위로 바꿀 때만 쓴다
 const RANKS = [
-  { key: 'learnRank', score: 'learnScore', label: '성적', first: '성적이 가장 좋음' },
-  { key: 'diffRank', score: 'diffScore', label: '생활지도곤란도', first: '지도가 가장 어려움' },
+  { key: 'learnRank', score: 'learnScore', label: '성적', first: '성적이 가장 좋음 (40점)' },
+  { key: 'diffRank', score: 'diffScore', label: '생활지도곤란도', first: '지도가 가장 어려움 (0점)' },
 ];
 const STORE_KEY = 'banpyeon-helper-v1';
 
@@ -124,8 +124,20 @@ function genderRanks() {
   }
   return m;
 }
-const avgOf = (list, k) => { const a = list.filter(s => s[k] != null); return a.length ? a.reduce((x, s) => x + s[k], 0) / a.length : null; };
+const mean = vals => { const a = vals.filter(v => v != null); return a.length ? a.reduce((x, v) => x + v, 0) / a.length : null; };
+const avgOf = (list, k) => mean(list.map(s => s[k]));
 const hasRanks = s => RANKS.every(r => s[r.key] != null);
+// 합산 점수(100점 만점). 성적은 1위 40점 → 마지막 0점, 곤란도는 1위(가장 어려움) 0점 → 마지막 60점이고 사이는 고르게 나눈다.
+// 높을수록 상위. 둘 다 매긴 학생만 있다
+function totals() {
+  const m = {};
+  for (const cls of oldClasses()) {
+    const list = inClass(cls), n = list.length;
+    for (const s of list) if (hasRanks(s)) m[s.id] = Math.round((40 * (n - s.learnRank) + 60 * (s.diffRank - 1)) / Math.max(1, n - 1));
+  }
+  return m;
+}
+const fmtTotal = v => v == null ? '–' : fmtAvg(v) + '점';
 
 // 아직 쓰지 않은 가장 앞 순위
 function nextRank(cls, key) {
@@ -430,17 +442,17 @@ function writeWb(wb, name) {
 function exportResult() {
   if (!S.students.length) return toast('먼저 명단을 올려 주세요', true);
   const set = S.settings;
-  const head = ['진급학년', '진급반', '번호', '이름', '성별', '이전학년', '이전반', '이전번호', '남녀순위', '성적순위', '생활지도곤란도순위', '특이사항'];
-  const rk = genderRanks();
+  const head = ['진급학년', '진급반', '번호', '이름', '성별', '이전학년', '이전반', '이전번호', '남녀순위', '성적순위', '생활지도곤란도순위', '합산점수', '특이사항'];
+  const rk = genderRanks(), tot = totals();
   const rows = [];
   for (const c of classList()) for (const r of newRoster(c)) {
     const s = r.s;
-    rows.push([set.newGrade, className(c), r.no, s.name, s.gender, set.curGrade, s.oldClass, s.oldNo, rk[s.id] || '', s.learnRank, s.diffRank, noteText(s)]);
+    rows.push([set.newGrade, className(c), r.no, s.name, s.gender, set.curGrade, s.oldClass, s.oldNo, rk[s.id] || '', s.learnRank, s.diffRank, tot[s.id], noteText(s)]);
   }
-  for (const s of S.students.filter(s => s.newClass == null)) rows.push([set.newGrade, '미배정', '', s.name, s.gender, set.curGrade, s.oldClass, s.oldNo, rk[s.id] || '', s.learnRank, s.diffRank, noteText(s)]);
+  for (const s of S.students.filter(s => s.newClass == null)) rows.push([set.newGrade, '미배정', '', s.name, s.gender, set.curGrade, s.oldClass, s.oldNo, rk[s.id] || '', s.learnRank, s.diffRank, tot[s.id], noteText(s)]);
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([head, ...rows]);
-  setCols(ws, [8, 7, 6, 12, 6, 8, 7, 8, 8, 9, 18, 30]);
+  setCols(ws, [8, 7, 6, 12, 6, 8, 7, 8, 8, 9, 18, 9, 30]);
   XLSX.utils.book_append_sheet(wb, ws, '진급반 기준');
   const rows2 = [...S.students].sort((a, b) => a.oldClass - b.oldClass || a.oldNo - b.oldNo)
     .map(s => [set.curGrade, s.oldClass, s.oldNo, s.name, s.gender, className(s.newClass) || '미배정', rk[s.id] || '', noteText(s)]);
@@ -845,6 +857,8 @@ function refreshRanks() {
     });
   });
   $$('#tab-rank .rkin').forEach(i => { const v = m.get(i.closest('tr').dataset.id)[i.dataset.f]; i.value = v == null ? '' : v; });
+  const tot = totals();
+  $$('#tab-rank td.tot').forEach(td => { td.textContent = fmtTotal(tot[td.closest('tr').dataset.id]); });
 }
 function renderRank() {
   const olds = oldClasses();
@@ -859,6 +873,7 @@ function renderRank() {
     <td style="width:66px"><select data-f="gender">${sel([['', '?'], ['남', '남'], ['여', '여']], s.gender)}</select></td>
     <td><b>${className(s.newClass) || '–'}</b></td>
     ${RANKS.map(r => `<td style="width:76px"><input type="text" inputmode="numeric" class="rkin" data-f="${r.key}" aria-label="${esc(s.name)} ${r.label} 순위"></td>`).join('')}
+    <td class="tot" style="min-width:56px"></td>
     <td><div class="tagtoggle">${TAGS.map(t => `<button class="${s.tags.includes(t.key) ? 'on ' + t.cls : ''}" data-act="tag" data-tag="${t.key}" data-id="${s.id}">${t.label}</button>`).join('')}</div></td>
     <td style="width:90px">${s.tags.includes('다문화') ? `<input data-f="nation" value="${esc(s.nation)}" placeholder="국적">` : ''}</td>
     <td class="l" style="min-width:150px"><input data-f="memo" value="${esc(s.memo)}" placeholder="특이사항 내용"></td>
@@ -877,9 +892,10 @@ function renderRank() {
     <div class="btn-row" style="margin-bottom:8px"><h2 style="margin:0">${c}반 특이사항</h2><span class="spacer"></span>
       <button data-act="add-student" data-cls="${c}">+ 학생 추가</button></div>
     <p class="hint">해당하는 것을 눌러 켜고 끕니다. 순위는 여기서 숫자로 고쳐도 됩니다. 이미 있는 순위를 적으면 다른 학생이 한 칸씩 밀립니다.
-      엑셀에서 순위나 점수 줄을 복사해 첫 칸에 붙여 넣어도 됩니다. 순위와 특이사항은 배치 화면에 보이기만 하고, 학생을 자동으로 옮기지 않습니다.</p>
+      엑셀에서 순위나 점수 줄을 복사해 첫 칸에 붙여 넣어도 됩니다. 순위와 특이사항은 배치 화면에 보이기만 하고, 학생을 자동으로 옮기지 않습니다.<br>
+      <b>합산</b>은 100점 만점이고 높을수록 상위입니다. 성적은 1위가 40점·마지막이 0점, 생활지도곤란도는 1위가 0점·마지막이 60점이며 사이는 고르게 나눕니다.</p>
     <div class="scroll"><table class="t"><thead>
-      <tr><th rowspan="2">반</th><th rowspan="2">번호</th><th rowspan="2" class="l">이름</th><th rowspan="2">성별</th><th rowspan="2" style="min-width:48px">배치</th><th colspan="2" class="grp">순위</th><th colspan="3" class="grp">특이사항</th><th rowspan="2"></th></tr>
+      <tr><th rowspan="2">반</th><th rowspan="2">번호</th><th rowspan="2" class="l">이름</th><th rowspan="2">성별</th><th rowspan="2" style="min-width:48px">배치</th><th colspan="2" class="grp">순위</th><th rowspan="2">합산<br>100점</th><th colspan="3" class="grp">특이사항</th><th rowspan="2"></th></tr>
       <tr><th>성적</th><th>생활지도<br>곤란도</th><th>해당하는 것 누르기</th><th>국적</th><th class="l">내용 (서식 비고 칸에 들어감)</th></tr></thead>
     <tbody>${rowsHtml}</tbody></table></div>
   </div>`;
@@ -923,15 +939,16 @@ function renderBoard() {
   if (!S.students.length) { el.innerHTML = `<div class="panel"><div class="empty"><b>먼저 1단계에서 명단을 올려 주세요</b></div></div>`; return; }
   const set = S.settings, N = set.numClasses, cl = classList();
   const assigned = S.students.some(s => s.newClass != null);
-  const bad = badIds();
+  const bad = badIds(), tot = totals();
   const sorter = {
     name: byName,
+    total: (a, b) => (tot[b.id] ?? -1) - (tot[a.id] ?? -1),
     learn: byRank('learnRank'),
     diff: byRank('diffRank'),
     old: (a, b) => a.oldClass - b.oldClass || a.oldNo - b.oldNo,
   }[UI.boardSort];
-  const card = s => `<div class="card ${s.gender === '여' ? 'f' : ''} ${bad.has(s.id) ? 'bad' : ''}" draggable="true" data-id="${s.id}" title="${esc(s.name)} · ${s.oldClass}반 ${s.oldNo}번 · 성적 ${fmtRank(s.learnRank)} · 생활지도곤란도 ${fmtRank(s.diffRank)}${s.memo ? '\n' + esc(s.memo) : ''}">
-      <div class="r1"><span class="cn">${esc(s.name)}</span>${s.locked ? '<span class="pin" title="고정됨 — 다시 배치할 때 옮기지 않음">📌</span>' : ''}<span class="co">${s.oldClass}-${s.oldNo}</span></div>
+  const card = s => `<div class="card ${s.gender === '여' ? 'f' : ''} ${bad.has(s.id) ? 'bad' : ''}" draggable="true" data-id="${s.id}" title="${esc(s.name)} · ${s.oldClass}반 ${s.oldNo}번 · 성적 ${fmtRank(s.learnRank)} · 생활지도곤란도 ${fmtRank(s.diffRank)} · 합산 ${fmtTotal(tot[s.id])}${s.memo ? '\n' + esc(s.memo) : ''}">
+      <div class="r1"><span class="cn">${esc(s.name)}</span>${tot[s.id] != null ? `<b class="tot">${fmtTotal(tot[s.id])}</b>` : ''}${s.locked ? '<span class="pin" title="고정됨 — 다시 배치할 때 옮기지 않음">📌</span>' : ''}<span class="co">${s.oldClass}-${s.oldNo}</span></div>
       <div class="r2"><span class="pt">성적 <b>${fmtRank(s.learnRank)}</b></span><span class="pt">곤란 <b>${fmtRank(s.diffRank)}</b></span>${s.snakeClass != null && s.newClass !== s.snakeClass ? `<span class="moved" title="처음 배치는 ${className(s.snakeClass)}반이었고 지금은 ${className(s.newClass) || '미배정'}">${className(s.snakeClass)}→${className(s.newClass) || '?'}</span>` : ''}</div>
       ${s.tags.length ? `<div class="r2">${tagChips(s)}</div>` : ''}${s.memo ? `<div class="memo">${esc(s.memo)}</div>` : ''}</div>`;
   const groups = genderGroups(S.students);
@@ -940,6 +957,7 @@ function renderBoard() {
     return `<div class="col ${extraCls || ''}" data-cls="${c == null ? '' : c}">
       <div class="col-h"><div class="nm2">${label} <span class="cnt">${list.length}명</span></div>
       <div class="cnt"><span class="badge b-m">남 ${n('남')}</span> <span class="badge b-f">여 ${n('여')}</span></div>
+      <div class="stat">평균 합산 <b class="tot">${fmtTotal(mean(list.map(s => tot[s.id])))}</b></div>
       <div class="stat">평균 순위 성적 ${fmtAvg(avgOf(list, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(list, 'diffRank'))}</div>
       <div class="stat">${TAGS.map(tg => { const k = list.filter(s => s.tags.includes(tg.key)).length; return k ? `<span class="tg ${tg.cls}">${tg.short}${k}</span>` : ''; }).join(' ')}</div></div>
       ${groups.map(g => `<div class="sec ${g === '여' ? 'f' : ''}"><h4>${label} ${g ? g + '학생' : '성별 없음'} ${n(g)}명</h4>${list.filter(s => s.gender === g).sort(sorter).map(card).join('')}</div>`).join('')}</div>`;
@@ -948,23 +966,18 @@ function renderBoard() {
   const cols = (un.length ? [col(null, un, '미배정', 'unassigned')] : []).concat(cl.map(c => col(c, S.students.filter(s => s.newClass === c), className(c) + '반')));
 
   // 균형 표
-  const ref = {};
-  for (const g of GENDERS) for (const k of ['learnRank', 'diffRank']) {
-    const a = S.students.filter(s => s.gender === g && s[k] != null), m = avgOf(a, k);
-    ref[g + k] = { m, sd: a.length ? Math.sqrt(a.reduce((x, s) => x + (s[k] - m) ** 2, 0) / a.length) : 0 };
-  }
-  // 순위가 퍼진 정도(표준편차)의 0.3배 넘게 벗어난 반을 표시한다. 숫자가 작을수록 앞 순위가 몰린 것이다
-  const cellAvg = (list, k, g) => {
-    const v = avgOf(list.filter(s => s.gender === g), k), { m, sd } = ref[g + k];
+  // 값이 퍼진 정도(표준편차)의 0.3배 넘게 학년 평균에서 벗어난 반을 표시한다
+  const cellAvg = (list, get, who = () => true) => {
+    const all = S.students.filter(who).map(get).filter(x => x != null), m = mean(all), v = mean(list.filter(who).map(get));
     if (v == null) return '<td>–</td>';
-    const d = v - m, lim = sd * 0.3;
-    return `<td class="num ${sd && d < -lim ? 'hi' : sd && d > lim ? 'lo' : ''}">${fmtAvg(v)}</td>`;
+    const d = v - m, lim = Math.sqrt(mean(all.map(x => (x - m) ** 2))) * 0.3;
+    return `<td class="num ${lim && d < -lim ? 'hi' : lim && d > lim ? 'lo' : ''}">${fmtAvg(v)}</td>`;
   };
   const olds = oldClasses();
   const balRows = cl.map(c => {
     const list = S.students.filter(s => s.newClass === c);
     return `<tr><td><b>${className(c)}반</b></td><td class="num">${list.filter(s => s.gender === '남').length}</td><td class="num">${list.filter(s => s.gender === '여').length}</td><td class="num"><b>${list.length}</b></td>
-      ${cellAvg(list, 'learnRank', '남')}${cellAvg(list, 'learnRank', '여')}${cellAvg(list, 'diffRank', '남')}${cellAvg(list, 'diffRank', '여')}
+      ${cellAvg(list, s => tot[s.id])}${RANKS.flatMap(r => GENDERS.map(g => cellAvg(list, s => s[r.key], s => s.gender === g))).join('')}
       ${BAL_TAGS.map(t => `<td class="num">${list.filter(s => s.tags.includes(t)).length || ''}</td>`).join('')}
       <td class="l" style="font-size:12px">${olds.map(o => `${o}반 ${list.filter(s => s.oldClass === o).length}`).join(' · ')}</td></tr>`;
   }).join('');
@@ -991,7 +1004,7 @@ function renderBoard() {
         <div class="row">
           <button data-act="relations">학생 관계 설정 (${S.relations.length})</button>
           <button data-act="undo" ${UI.history.length ? '' : 'disabled'}>↶ 되돌리기${UI.history.length ? ` (${UI.history.length})` : ''}</button>
-          <label>카드 정렬<select data-ui="boardSort">${sel([['name', '이름순'], ['learn', '성적 순위'], ['diff', '곤란도 순위'], ['old', '이전반·번호순']], UI.boardSort)}</select></label>
+          <label>카드 정렬<select data-ui="boardSort">${sel([['name', '이름순'], ['total', '합산 점수순'], ['learn', '성적 순위'], ['diff', '곤란도 순위'], ['old', '이전반·번호순']], UI.boardSort)}</select></label>
         </div>
       </div>
     </div>
@@ -999,9 +1012,9 @@ function renderBoard() {
   </div>
   ${ws.length ? `<div class="panel"><h3>확인할 점</h3><div class="warns">${ws.map(w => `<div class="notice ${w.lv === 'err' ? 'err' : w.lv === 'info' ? 'info' : ''}">${esc(w.t)}${w.act ? ` <button data-act="${w.act}">관계 설정</button>` : ''}</div>`).join('')}</div></div>` : ''}
   ${assigned ? `<div class="panel"><h3>반별 균형</h3>
-    <div class="scroll"><table class="t balance"><thead><tr><th>반</th><th>남</th><th>여</th><th>계</th><th>성적<br>순위(남)</th><th>성적<br>순위(여)</th><th>곤란<br>순위(남)</th><th>곤란<br>순위(여)</th>${BAL_TAGS.map(t => `<th>${TAG[t].label.replace(' 곤란', '')}</th>`).join('')}<th class="l">이전반에서 온 학생</th></tr></thead>
+    <div class="scroll"><table class="t balance"><thead><tr><th>반</th><th>남</th><th>여</th><th>계</th><th>합산<br>점수</th><th>성적<br>순위(남)</th><th>성적<br>순위(여)</th><th>곤란<br>순위(남)</th><th>곤란<br>순위(여)</th>${BAL_TAGS.map(t => `<th>${TAG[t].label.replace(' 곤란', '')}</th>`).join('')}<th class="l">이전반에서 온 학생</th></tr></thead>
     <tbody>${balRows}</tbody></table></div>
-    <p class="hint">순위는 평균입니다. 숫자가 작을수록 성적은 잘하는 학생이, 곤란도는 지도가 어려운 학생이 많습니다. 학년 평균보다 눈에 띄게 작은 반은 <span class="badge" style="background:#fff0e6;color:#a53a12">주황</span>, 큰 반은 <span class="badge" style="background:#eef3ff;color:#1f4fae">파랑</span>입니다. 학년 평균: 성적 ${fmtAvg(avgOf(S.students, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(S.students, 'diffRank'))}</p></div>` : ''}
+    <p class="hint">점수와 순위는 평균입니다. 합산 점수(성적 40 + 생활지도곤란도 60)는 높을수록 성적이 좋고 지도가 쉬운 반입니다. 순위는 숫자가 작을수록 성적은 잘하는 학생이, 곤란도는 지도가 어려운 학생이 많습니다. 학년 평균보다 눈에 띄게 작은 반은 <span class="badge" style="background:#fff0e6;color:#a53a12">주황</span>, 큰 반은 <span class="badge" style="background:#eef3ff;color:#1f4fae">파랑</span>입니다. 학년 평균: 합산 ${fmtTotal(mean(S.students.map(s => tot[s.id])))} · 성적 ${fmtAvg(avgOf(S.students, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(S.students, 'diffRank'))}</p></div>` : ''}
   ${assigned ? `<div class="board" style="--n:${cols.length};--rows:${groups.length + 1}">${cols.join('')}</div>`
     : `<div class="panel"><div class="empty"><b>아직 반을 나누지 않았습니다</b>위의 ‘배치하기’를 누르면 규칙대로 나눕니다. 순위는 나중에 넣어도 됩니다.<br>학생 ${S.students.length}명 · ${N}개 반</div></div>`}`;
   bindBoardDnD();
@@ -1159,7 +1172,7 @@ function openStudent(id) {
   openModal(esc(s.name), `
     <div class="form-grid">
       <div class="lbl">이전 학적<span style="font-weight:400;color:var(--ink)">${S.settings.curGrade}학년 ${s.oldClass}반 ${s.oldNo}번 · ${s.gender}</span></div>
-      <div class="lbl">순위 (${s.oldClass}반 전체)<span style="font-weight:400;color:var(--ink)">성적 ${fmtRank(s.learnRank)}${rk[s.id] ? ` (${s.gender}학생 중 ${rk[s.id]}위)` : ''} · 생활지도곤란도 ${fmtRank(s.diffRank)}</span></div>
+      <div class="lbl">순위 (${s.oldClass}반 전체)<span style="font-weight:400;color:var(--ink)">성적 ${fmtRank(s.learnRank)}${rk[s.id] ? ` (${s.gender}학생 중 ${rk[s.id]}위)` : ''} · 생활지도곤란도 ${fmtRank(s.diffRank)} · 합산 <b class="tot">${fmtTotal(totals()[s.id])}</b></span></div>
       <label>진급반<select data-stu="${s.id}" data-sf="newClass">${sel([['', '미배정'], ...classList().map(c => [c, className(c) + '반'])], s.newClass == null ? '' : s.newClass)}</select></label>
       <label>다시 배치할 때<select data-stu="${s.id}" data-sf="locked">${sel([[false, '옮겨도 됨'], [true, '📌 이 반에 고정']], s.locked)}</select></label>
     </div>
