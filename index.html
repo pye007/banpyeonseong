@@ -1248,13 +1248,16 @@ function badIds() {
 }
 
 // ================= 서식 만들기 =================
+// 전출예정 학생은 진급반에서 40번부터 매긴다. 떠나도 남는 학생들의 번호가 꼬이지 않는다
+const LEAVE_NO = 40;
 function newRoster(c) {
   const list = S.students.filter(s => s.newClass === c);
   const leave = s => s.tags.includes('전출예정');
   const order = arr => S.settings.boysFirst
     ? [...arr.filter(s => s.gender === '남').sort(byName), ...arr.filter(s => s.gender !== '남').sort(byName)]
     : [...arr].sort(byName);
-  return [...order(list.filter(s => !leave(s))), ...order(list.filter(leave))].map((s, i) => ({ s, no: i + 1 }));
+  const stay = order(list.filter(s => !leave(s))), from = Math.max(LEAVE_NO, stay.length + 1);
+  return [...stay.map((s, i) => ({ s, no: i + 1 })), ...order(list.filter(leave)).map((s, i) => ({ s, no: from + i }))];
 }
 // 생년월일(서식1)과 학부모연락처(서식2)는 앱이 다루지 않는다. 정해진 서식이라 칸은 두고 비운다
 function form1Blocks(cls, pageBreak) {
@@ -1409,7 +1412,7 @@ function renderRoster() {
         <label>진급반 번호 매기기<select data-set="boysFirst">${sel([[true, '남자 앞번호, 여자 뒷번호'], [false, '남녀 구분 없이 가나다순']], set.boysFirst)}</select></label>
       </div>
       <div class="hint">진급 학급 이름: <span class="chips" style="display:inline-flex">${classList().map(c => `<span class="chip">${className(c)}반</span>`).join('')}</span></div>
-      <div class="hint">전출예정 학생은 진급반 명단의 맨 아래 번호로 들어갑니다.</div>
+      <div class="hint">전출예정 학생은 진급반 명단의 맨 아래, ${LEAVE_NO}번부터 들어갑니다. 떠나도 다른 학생의 번호가 꼬이지 않습니다.</div>
     </div>
     <div class="panel">
       <h2>2. 학급 명단 엑셀 올리기</h2>

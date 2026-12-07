@@ -6,7 +6,7 @@ const XLSX = require('../src/lib/xlsx.full.min.js');
 const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
 const body = src.slice(0, src.indexOf('// ================= 시작 =================')) + `
 ;render = () => {}; toast = m => { last = m; }; persist = () => {}; let last = '';
-return { adoptState, runPlace, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, get S() { return S; }, get last() { return last; } };`;
+return { adoptState, runPlace, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, newRoster, get S() { return S; }, get last() { return last; } };`;
 const any = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : any), apply: () => any, set: () => true });
 const asked = [];
 const app = new Function('document', 'window', 'localStorage', 'XLSX', 'confirm', 'prompt', 'setTimeout', 'clearTimeout', body)(
@@ -121,6 +121,17 @@ assert.deepStrictEqual(boySeats(), [6, 6, 7, 7]);
 assert.deepStrictEqual(app.warnings().filter(w => /인원|학생 수/.test(w.t)), []);
 assert(app.S.students.every((s, i) => s.gender === '남' || s.newClass === plain[i]), '여학생은 그대로');
 assert.deepStrictEqual(app.S.students.filter(s => s.gender === '남' && s.oldClass === 4).map(s => s.newClass), plain.slice(36, 42)); // 빚을 다 갚은 뒤의 반은 그대로
+
+// 전출예정 학생은 진급반에서 40번부터 (남는 학생이 40명을 넘으면 그 다음 번호부터)
+load(make([[3, 3]]), { settings: { numClasses: 1 } });
+app.runPlace();
+for (const id of ['1남2', '1여1']) app.S.students.find(s => s.id === id).tags = ['전출예정'];
+assert.deepStrictEqual(app.newRoster(0).map(r => `${r.no}${r.s.id}`), ['11남1', '21남3', '31여2', '41여3', '401남2', '411여1']);
+assert.deepStrictEqual(app.form2Blocks(0)[2].rows.slice(3).map(r => r.cells[2].text), [1, 2, 3, 4, 40, 41]);
+load(make([[23, 22]]), { settings: { numClasses: 1 } });
+app.runPlace();
+app.S.students[0].tags = ['전출예정'];
+assert.deepStrictEqual(app.newRoster(0).map(r => r.no).slice(-2), [44, 45]);
 
 // 8) 엑셀 올리기
 (async () => {
