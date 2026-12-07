@@ -107,6 +107,21 @@ assert.deepStrictEqual([app.seats(app.S.students), sizeWarn()], [9, []]);
 app.S.students[7].newClass = null;
 assert.deepStrictEqual(sizeWarn(), ['반별 인원 차이가 2명입니다 (가5 · 나3) — 특수학생은 2명으로 셈']);
 
+// 특수학생 남 2명이 규칙대로면 둘 다 가반 → 가반은 남학생 차례를 건너뛰어 남녀 정원이 고르게 들어간다
+const boySeats = () => [0, 1, 2, 3].map(c => app.seats(app.S.students.filter(s => s.newClass === c && s.gender === '남')));
+load(make(Array(4).fill([6, 6])), { settings: { numClasses: 4 } });
+app.runPlace();
+assert.deepStrictEqual(['1남1', '2남4'].map(at), ['가', '가']);
+const plain = app.S.students.map(s => s.newClass);
+for (const id of ['1남1', '2남4']) app.S.students.find(s => s.id === id).tags = ['특수학급'];
+assert.deepStrictEqual(boySeats(), [8, 6, 6, 6]); // 옮기기 전: 가반만 2명 많음
+app.runPlace();
+assert.deepStrictEqual(['1남1', '2남4'].map(at), ['가', '가']);
+assert.deepStrictEqual(boySeats(), [6, 6, 7, 7]);
+assert.deepStrictEqual(app.warnings().filter(w => /인원|학생 수/.test(w.t)), []);
+assert(app.S.students.every((s, i) => s.gender === '남' || s.newClass === plain[i]), '여학생은 그대로');
+assert.deepStrictEqual(app.S.students.filter(s => s.gender === '남' && s.oldClass === 4).map(s => s.newClass), plain.slice(36, 42)); // 빚을 다 갚은 뒤의 반은 그대로
+
 // 8) 엑셀 올리기
 (async () => {
   const file = (name, sheets) => {

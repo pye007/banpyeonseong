@@ -16,6 +16,8 @@ const BAL_TAGS = ['생활지도', '학습부진', '특수학급', '다문화', '
 // 학급 정원을 셀 때 특수학생(특수학급 표시)은 1명을 더해 2명으로 센다
 const SPED = '특수학급';
 const seats = list => list.reduce((n, s) => n + (s.tags.includes(SPED) ? 2 : 1), 0);
+// 더해진 1명은 그 특수학생의 성별 쪽에 붙인다: 남 11+1 처럼 보여 준다
+const plusSped = list => { const k = seats(list) - list.length; return k ? `<small class="plus" title="특수학생은 2명으로 셉니다">+${k}</small>` : ''; };
 const GENDERS = ['남', '여'];
 // 반 전체(남녀 함께) 순위. score 는 엑셀이나 예전 작업에 점수로 적힌 것을 순위로 바꿀 때만 쓴다
 const RANKS = [
@@ -580,17 +582,29 @@ function placedClass(cls, g, k) {
   const N = S.settings.numClasses, pos = k % N;
   return (startClass(cls, g) + (Math.floor(k / N) % 2 === 0 ? pos : N - 1 - pos)) % N;
 }
-// 규칙대로만 놓는다. 순위·특이사항·인원으로 학생을 옮기는 일은 교사가 한다
+// 한 반·한 성별의 학생을 차례대로 놓는다. 특수학생은 2명으로 세므로, 그 반은 같은 성별의 다음 차례를
+// (다음 현재 반의 차례여도) 한 번 건너뛴다. 그래서 반마다 남학생·여학생 정원이 고르게 들어간다
+function placeGroup(cls, g, owe) {
+  let k = 0;
+  return placeOrder(cls, g).map(s => {
+    let c;
+    while (owe[c = placedClass(cls, g, k++)]) owe[c]--;
+    if (s.tags.includes(SPED)) owe[c] = (owe[c] || 0) + 1;
+    return [s, c];
+  });
+}
+// 규칙대로만 놓는다. 순위·특이사항으로 학생을 옮기는 일은 교사가 한다
 function runPlace() {
   if (!checkReady()) return;
   const moved = S.students.filter(s => !s.locked && s.snakeClass != null && s.newClass != null && s.newClass !== s.snakeClass).length;
   if (moved && !confirm(`처음 배치에서 옮긴 학생 ${moved}명이 있습니다.\n다시 배치하면 📌고정한 학생만 빼고 모두 처음 자리로 돌아갑니다. 계속할까요?`)) return;
   pushHistory('반 배치');
-  for (const cls of oldClasses()) for (const g of GENDERS) placeOrder(cls, g).forEach((s, k) => {
-    s.snakeClass = placedClass(cls, g, k);
+  const owe = Object.fromEntries(GENDERS.map(g => [g, {}]));
+  for (const cls of oldClasses()) for (const g of GENDERS) for (const [s, c] of placeGroup(cls, g, owe[g])) {
+    s.snakeClass = c;
     if (!s.locked || s.newClass == null) s.newClass = s.snakeClass;
-  });
-  S.lastMsg = `배치 완료 (${S.settings.placeBy === 'learn' ? '성적순' : '번호순'}). 현재 반마다 시작 반을 한 칸씩 밀었습니다. 순위나 인원 때문에 자동으로 옮긴 학생은 없습니다.`;
+  }
+  S.lastMsg = `배치 완료 (${S.settings.placeBy === 'learn' ? '성적순' : '번호순'}). 현재 반마다 시작 반을 한 칸씩 밀었습니다.${S.students.some(s => s.tags.includes(SPED)) ? ' 특수학생은 2명으로 세어, 그 학생이 들어간 반은 같은 성별의 다음 차례를 한 번 건너뛰었습니다(남녀 정원을 고르게).' : ''} 순위 때문에 자동으로 옮긴 학생은 없습니다.`;
   toast('배치를 마쳤습니다');
   commit();
 }
@@ -618,8 +632,8 @@ function warnings() {
     const spedNote = S.students.some(s => s.tags.includes(SPED)) ? ' — 특수학생은 2명으로 셈' : '';
     if (Math.max(...sizes) - Math.min(...sizes) > 1) out.push({ lv: 'warn', t: `반별 인원 차이가 ${Math.max(...sizes) - Math.min(...sizes)}명입니다 (${sizes.map((v, c) => className(c) + v).join(' · ')})${spedNote}` });
     for (const g of GENDERS) {
-      const gs = classList().map(c => S.students.filter(s => s.newClass === c && s.gender === g).length);
-      if (Math.max(...gs) - Math.min(...gs) > 2) out.push({ lv: 'warn', t: `${g}학생 수가 반마다 ${Math.max(...gs) - Math.min(...gs)}명까지 차이 납니다 (${gs.map((v, c) => className(c) + v).join(' · ')})` });
+      const gs = classList().map(c => seats(S.students.filter(s => s.newClass === c && s.gender === g)));
+      if (Math.max(...gs) - Math.min(...gs) > 2) out.push({ lv: 'warn', t: `${g}학생 수가 반마다 ${Math.max(...gs) - Math.min(...gs)}명까지 차이 납니다 (${gs.map((v, c) => className(c) + v).join(' · ')})${spedNote}` });
     }
   }
   const on = oldClasses().length;
@@ -824,7 +838,7 @@ function renderRoster() {
       <tfoot><tr><th>합계</th><th></th><th>${tm}</th><th>${tf}</th><th>${S.students.length}</th><th></th><th></th><th></th></tr></tfoot></table></div>
       <div class="btn-row" style="margin-top:10px"><button class="primary" data-tab="board">다음: 반 배치하기 →</button></div>
       <p class="hint">반 평균 인원: ${set.numClasses}학급 기준 ${(S.students.length / set.numClasses).toFixed(1)}명 (남 ${(tm / set.numClasses).toFixed(1)}, 여 ${(tf / set.numClasses).toFixed(1)})${seats(S.students) > S.students.length
-        ? ` · 특수학생 ${seats(S.students) - S.students.length}명을 2명으로 세면 정원 ${(seats(S.students) / set.numClasses).toFixed(1)}명` : ''}</p>`
+        ? ` · 특수학생 ${seats(S.students) - S.students.length}명을 2명으로 세면 정원 ${(seats(S.students) / set.numClasses).toFixed(1)}명 (${GENDERS.map(g => `${g} ${(seats(S.students.filter(s => s.gender === g)) / set.numClasses).toFixed(1)}`).join(', ')})` : ''}</p>`
       : `<div class="empty"><b>아직 올린 명단이 없습니다</b>엑셀 명단을 올리거나 ‘예시 자료로 연습하기’를 눌러 보세요.<br>입력한 자료는 이 컴퓨터의 브라우저에만 저장되고 인터넷으로 보내지지 않습니다.</div>`}
   </div>`;
   bindDrop();
@@ -959,10 +973,10 @@ function renderBoard() {
       ${s.tags.length ? `<div class="r2">${tagChips(s)}</div>` : ''}${s.memo ? `<div class="memo">${esc(s.memo)}</div>` : ''}</div>`;
   const groups = genderGroups(S.students);
   const col = (c, list, label, extraCls) => {
-    const n = g => list.filter(s => s.gender === g).length;
+    const n = g => list.filter(s => s.gender === g).length, plus = g => plusSped(list.filter(s => s.gender === g));
     return `<div class="col ${extraCls || ''}" data-cls="${c == null ? '' : c}">
       <div class="col-h"><div class="nm2">${label} <span class="cnt">${list.length}명</span>${seats(list) > list.length ? `<span class="badge t-sped" title="특수학생은 2명으로 셉니다">정원 ${seats(list)}명</span>` : ''}</div>
-      <div class="cnt"><span class="badge b-m">남 ${n('남')}</span> <span class="badge b-f">여 ${n('여')}</span></div>
+      <div class="cnt"><span class="badge b-m">남 ${n('남')}${plus('남')}</span> <span class="badge b-f">여 ${n('여')}${plus('여')}</span></div>
       <div class="stat">평균 합산 <b class="tot">${fmtTotal(mean(list.map(s => tot[s.id])))}</b></div>
       <div class="stat">평균 순위 성적 ${fmtAvg(avgOf(list, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(list, 'diffRank'))}</div>
       <div class="stat">${TAGS.map(tg => { const k = list.filter(s => s.tags.includes(tg.key)).length; return k ? `<span class="tg ${tg.cls}">${tg.short}${k}</span>` : ''; }).join(' ')}</div></div>
@@ -982,7 +996,8 @@ function renderBoard() {
   const olds = oldClasses(), anySped = S.students.some(s => s.tags.includes(SPED));
   const balRows = cl.map(c => {
     const list = S.students.filter(s => s.newClass === c);
-    return `<tr><td><b>${className(c)}반</b></td><td class="num">${list.filter(s => s.gender === '남').length}</td><td class="num">${list.filter(s => s.gender === '여').length}</td><td class="num"><b>${list.length}</b></td>${anySped ? `<td class="num"><b>${seats(list)}</b></td>` : ''}
+    const gc = g => { const l = list.filter(s => s.gender === g); return `<td class="num">${l.length}${plusSped(l)}</td>`; };
+    return `<tr><td><b>${className(c)}반</b></td>${gc('남')}${gc('여')}<td class="num"><b>${list.length}</b></td>${anySped ? `<td class="num"><b>${seats(list)}</b></td>` : ''}
       ${cellAvg(list, s => tot[s.id])}${RANKS.flatMap(r => GENDERS.map(g => cellAvg(list, s => s[r.key], s => s.gender === g))).join('')}
       ${BAL_TAGS.map(t => `<td class="num">${list.filter(s => s.tags.includes(t)).length || ''}</td>`).join('')}
       <td class="l" style="font-size:12px">${olds.map(o => `${o}반 ${list.filter(s => s.oldClass === o).length}`).join(' · ')}</td></tr>`;
