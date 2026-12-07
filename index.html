@@ -812,7 +812,10 @@ const COLS = [
   ['name', /^(이름|성명|학생명|학생이름|학생성명)$/],
   ['gender', /^(성별|남녀|성)$/],
   ['oldClass', /^(반|학급|현재반|이전반|반명|학반)$/],
-  ['grade', /^(학년|현재학년)$/],
+  ['newClass', /^진급반$/],
+  ['grade', /^(학년|현재학년|이전학년)$/],
+  // 반편성 결과 명단의 ‘진급반 기준’ 시트에서 ‘번호’는 진급반 번호다. ‘이전번호’가 있으면 그것이 현재 번호
+  ['prevNo', /^(이전|현재)번호$/],
   ['oldNo', /^(번호|출석번호|번|학생번호)$/],
   ['learnRank', /(성적|학습).*(순위|등수|석차)/],
   ['diffRank', /(곤란|생활지도).*(순위|등수|석차)/],
@@ -833,7 +836,15 @@ function mapHeader(row) {
       if (re.test(h)) { map[key] = i; break; }
     }
   });
+  if (map.prevNo != null) map.oldNo = map.prevNo;
   return map;
+}
+// 진급반 칸: '가' · '가반' · '15'(14반 넘게 나눌 때) → 0부터 센 반. '미배정'이나 빈칸은 null
+function newClassNo(v) {
+  const t = String(v == null ? '' : v).trim().replace(/\s*반$/, '');
+  const i = CLASS_NAMES.indexOf(t);
+  if (t && i >= 0) return i;
+  return /^\d+$/.test(t) && +t >= 1 ? +t - 1 : null;
 }
 function normGender(v) {
   const s = String(v == null ? '' : v).trim().toLowerCase();
@@ -903,11 +914,29 @@ function rowsFromSheet(ws, sheetName, fileName) {
       tags: note.tags,
       nation,
       memo: [note.memo, String(get('memo') || '').trim()].filter(Boolean).join(' / '),
+      newClass: newClassNo(get('newClass')),
     }));
   }
   return { students: out, badNum, grade: map.grade != null ? num(rows[hi + 1] && rows[hi + 1][map.grade]) : null };
 }
 
+// 한 파일 안에서 같은 학생(반·번호·이름)이 다시 나오면 한 번만 둔다. 반편성 결과 명단은 ‘진급반 기준’과
+// ‘이전반 기준’ 두 시트에 같은 학생이 들어 있다. 앞의 학생에 비어 있는 칸은 뒤의 것으로 채운다. 뺀 학생 수를 돌려준다
+function dropRepeats(list, from) {
+  const seen = new Map(), keep = [];
+  let n = 0;
+  for (const s of list.slice(from)) {
+    const k = `${s.oldClass}|${s.oldNo}|${s.name}`, p = seen.get(k);
+    if (!p) { seen.set(k, s); keep.push(s); continue; }
+    n++;
+    for (const f of ['gender', 'learnRank', 'diffRank', 'learnScore', 'diffScore', 'newClass', 'nation', 'memo']) {
+      if ((p[f] == null || p[f] === '') && s[f] != null && s[f] !== '') p[f] = s[f];
+    }
+    p.tags = [...new Set([...p.tags, ...s.tags])];
+  }
+  list.splice(from, list.length - from, ...keep);
+  return n;
+}
 async function importFiles(fileList) {
   const files = [...fileList];
   if (!files.length) return;
@@ -933,6 +962,7 @@ async function importFiles(fileList) {
       }
       const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true });
       let got = 0;
+      const from = incoming.length;
       for (const sn of wb.SheetNames) {
         const r = rowsFromSheet(wb.Sheets[sn], sn, f.name);
         if (r.grade && !S.students.length && !incoming.length) {
@@ -952,6 +982,8 @@ async function importFiles(fileList) {
         }
         incoming.push(...r.students.filter(s => s.oldClass != null));
       }
+      const twice = dropRepeats(incoming, from);
+      if (twice) notes.push(`${f.name}: 여러 시트에 같은 학생이 있어 ${twice}명은 한 번만 올렸습니다`);
       if (!got) notes.push(`${f.name}: '이름' 칸을 찾지 못했습니다`);
     } catch (e) {
       notes.push(`${f.name}: 읽지 못했습니다 (${e.message})`);
@@ -961,6 +993,7 @@ async function importFiles(fileList) {
 
   const incomingCls = [...new Set(incoming.map(s => s.oldClass))].sort((a, b) => a - b);
   if (mine && !incomingCls.includes(mine)) notes.push(`기본 설정의 현재 반은 ${mine}반인데, 파일에 적힌 대로 ${incomingCls.join(', ')}반으로 올렸습니다`);
+  const filed = new Set(incoming.filter(s => s.newClass != null)); // 파일에 진급반이 적힌 학생
   const exist = incomingCls.filter(c => S.students.some(s => s.oldClass === c));
   if (exist.length) {
     const ok = confirm(`${exist.join(', ')}반 자료가 이미 있습니다.\n새로 올린 자료로 바꿀까요? 같은 학생의 배치·고정·관계는 그대로 둡니다.\n(취소를 누르면 이 반들은 건너뜁니다)`);
@@ -973,7 +1006,8 @@ async function importFiles(fileList) {
         const i = prev.findIndex(p => p.oldClass === s.oldClass && p.name === s.name && (!sameNo || p.oldNo === s.oldNo));
         if (i < 0) continue;
         const [p] = prev.splice(i, 1);
-        Object.assign(s, { id: p.id, newClass: p.newClass, snakeClass: p.snakeClass, locked: p.locked });
+        // 반편성 결과 명단처럼 진급반이 적힌 파일이면 그 반을 따른다
+        Object.assign(s, { id: p.id, newClass: s.newClass != null ? s.newClass : p.newClass, snakeClass: p.snakeClass, locked: p.locked });
         todo.delete(s);
       }
       const gone = new Set(prev.map(s => s.id));
@@ -983,6 +1017,15 @@ async function importFiles(fileList) {
   const rn = rankNote(settleRanks(incoming));
   S.students.push(...incoming);
   if (rn) notes.push(rn);
+  const placed = incoming.filter(s => filed.has(s));
+  if (placed.length) {
+    notes.push(`진급반이 적힌 ${placed.length}명은 그 반에 넣었습니다`);
+    const need = Math.max(...placed.map(s => s.newClass)) + 1;
+    if (need > S.settings.numClasses) {
+      S.settings.numClasses = need;
+      notes.push(`파일에 ${className(need - 1)}반까지 있어 진급 학급 수를 ${need}개로 늘렸습니다`);
+    }
+  }
   if (badNum) notes.push(`숫자가 아닌 순위 ${badNum}칸은 비워 두었습니다`);
   const noG = incoming.filter(s => !s.gender).length;
   if (noG) notes.push(`성별을 알 수 없는 학생 ${noG}명 — ‘순위·특이사항’에서 성별을 골라 주세요`);
@@ -1195,8 +1238,9 @@ function placeGroup(cls, g, owe) {
 // 규칙대로만 놓는다. 순위·특이사항으로 학생을 옮기는 일은 교사가 한다
 function runPlace() {
   if (!checkReady()) return;
-  const moved = S.students.filter(s => !s.locked && s.snakeClass != null && s.newClass != null && s.newClass !== s.snakeClass).length;
-  if (moved && !confirm(`처음 배치에서 옮긴 학생 ${moved}명이 있습니다.\n다시 배치하면 📌고정한 학생만 빼고 모두 처음 자리로 돌아갑니다. 계속할까요?`)) return;
+  // 처음 배치에서 옮긴 학생과, 반편성 결과 명단에서 진급반을 받아온 학생(처음 배치가 없음)
+  const moved = S.students.filter(s => !s.locked && s.newClass != null && s.newClass !== s.snakeClass).length;
+  if (moved && !confirm(`처음 배치에서 옮겼거나 결과 명단에서 반을 받아온 학생 ${moved}명이 있습니다.\n다시 배치하면 📌고정한 학생만 빼고 모두 규칙대로 다시 놓입니다. 계속할까요?`)) return;
   pushHistory('반 배치');
   const owe = Object.fromEntries(GENDERS.map(g => [g, {}]));
   for (const cls of oldClasses()) for (const g of GENDERS) for (const [s, c] of placeGroup(cls, g, owe[g])) {

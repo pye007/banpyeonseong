@@ -6,11 +6,13 @@ const XLSX = require('../src/lib/xlsx.full.min.js');
 const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
 const body = src.slice(0, src.indexOf('// ================= 시작 =================')) + `
 ;render = () => {}; toast = m => { last = m; }; persist = () => {}; let last = '';
-return { adoptState, runPlace, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, newRoster, get S() { return S; }, get last() { return last; } };`;
+return { adoptState, runPlace, exportResult, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, newRoster, get S() { return S; }, get last() { return last; } };`;
 const any = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : any), apply: () => any, set: () => true });
-const asked = [];
+const asked = [], confirmed = [];
+let saved = null; // 내려받은 파일
+const win = new Proxy({ __captureDownload: (blob, name) => { saved = { blob, name }; } }, { get: (t, k) => (k in t ? t[k] : any) });
 const app = new Function('document', 'window', 'localStorage', 'XLSX', 'confirm', 'prompt', 'setTimeout', 'clearTimeout', body)(
-  any, any, { getItem: () => null, setItem() {} }, XLSX, () => true, (m, d) => { asked.push(m); return d; }, () => 0, () => {});
+  any, win, { getItem: () => null, setItem() {} }, XLSX, m => { confirmed.push(m); return true; }, (m, d) => { asked.push(m); return d; }, () => 0, () => {});
 
 function make(sizes) {
   const out = [];
@@ -179,5 +181,31 @@ assert.deepStrictEqual(app.newRoster(0).map(r => r.no).slice(-2), [44, 45]);
   await app.importFiles([file('1반.xlsx', plain('가짜가'))]);
   assert.deepStrictEqual([classes(), asked.length], ['가짜가1', 0]);
   assert(/현재 반은 3반인데, 파일에 적힌 대로 1반/.test(app.last));
+
+  // 11) 다른 반 선생님이 보낸 ‘반편성 결과 명단’: 같은 학생이 두 시트(진급반 기준 · 이전반 기준)에 있어도 한 번만,
+  // 번호는 ‘이전번호’(진급반 번호가 아님), 진급반은 받은 그대로
+  const sample = app.makeSample().students;
+  app.adoptState({ v: 3, students: sample.filter(s => s.oldClass === 4), settings: { numClasses: 7 } });
+  app.runPlace();
+  const moved = app.S.students.find(s => s.memo === '2월 이사 예정'); // 전출예정이라 진급반 40번
+  moved.newClass = (moved.snakeClass + 1) % 7; // 담임이 옮긴 학생
+  const key = s => [s.oldNo, s.name, s.gender, s.newClass, s.learnRank, s.diffRank, s.tags.join('·'), s.memo].join('/');
+  const want = app.S.students.map(key).sort();
+  app.exportResult();
+  const sent = { name: saved.name, arrayBuffer: () => saved.blob.arrayBuffer() };
+  app.adoptState({ v: 3, students: sample.filter(s => s.oldClass === 1), settings: { numClasses: 4 } });
+  await app.importFiles([sent]);
+  const four = () => app.S.students.filter(s => s.oldClass === 4);
+  assert.deepStrictEqual(four().map(key).sort(), want);
+  assert.strictEqual(app.S.settings.numClasses, 7);
+  assert(/25명은 한 번만/.test(app.last) && /진급반이 적힌 25명/.test(app.last) && /7개로 늘렸습니다/.test(app.last), app.last);
+  // 예전 판에서 두 번씩 들어간 4반(진급반 번호 · 미배정)에 같은 파일을 다시 올리면 25명으로 돌아온다
+  app.S.students.push(...four().map(s => ({ ...s, id: s.id + 'x', oldNo: 1, newClass: null, tags: [] })));
+  await app.importFiles([sent]);
+  assert.deepStrictEqual(four().map(key).sort(), want);
+  // 다시 배치하면 받아온 반이 바뀐다고 먼저 묻는다
+  confirmed.length = 0;
+  app.runPlace();
+  assert(/결과 명단에서 반을 받아온 학생 25명/.test(confirmed[0]), confirmed[0]);
   console.log('모두 통과');
 })().catch(e => { console.error(e); process.exit(1); });
