@@ -13,6 +13,9 @@ const TAGS = [
 ];
 const TAG = Object.fromEntries(TAGS.map(t => [t.key, t]));
 const BAL_TAGS = ['생활지도', '학습부진', '특수학급', '다문화', '전출예정'];
+// 학급 정원을 셀 때 특수학생(특수학급 표시)은 1명을 더해 2명으로 센다
+const SPED = '특수학급';
+const seats = list => list.reduce((n, s) => n + (s.tags.includes(SPED) ? 2 : 1), 0);
 const GENDERS = ['남', '여'];
 // 반 전체(남녀 함께) 순위. score 는 엑셀이나 예전 작업에 점수로 적힌 것을 순위로 바꿀 때만 쓴다
 const RANKS = [
@@ -611,8 +614,9 @@ function warnings() {
     if (r.type === 'together' && a.newClass !== b.newClass) out.push({ lv: 'err', t: `'같은 반' 조건이 지켜지지 않았습니다: ${a.name}(${className(a.newClass)}반) · ${b.name}(${className(b.newClass)}반)`, ids: [a.id, b.id] });
   }
   if (S.students.some(s => s.newClass != null)) {
-    const sizes = classList().map(c => S.students.filter(s => s.newClass === c).length);
-    if (Math.max(...sizes) - Math.min(...sizes) > 1) out.push({ lv: 'warn', t: `반별 인원 차이가 ${Math.max(...sizes) - Math.min(...sizes)}명입니다 (${sizes.map((v, c) => className(c) + v).join(' · ')})` });
+    const sizes = classList().map(c => seats(S.students.filter(s => s.newClass === c)));
+    const spedNote = S.students.some(s => s.tags.includes(SPED)) ? ' — 특수학생은 2명으로 셈' : '';
+    if (Math.max(...sizes) - Math.min(...sizes) > 1) out.push({ lv: 'warn', t: `반별 인원 차이가 ${Math.max(...sizes) - Math.min(...sizes)}명입니다 (${sizes.map((v, c) => className(c) + v).join(' · ')})${spedNote}` });
     for (const g of GENDERS) {
       const gs = classList().map(c => S.students.filter(s => s.newClass === c && s.gender === g).length);
       if (Math.max(...gs) - Math.min(...gs) > 2) out.push({ lv: 'warn', t: `${g}학생 수가 반마다 ${Math.max(...gs) - Math.min(...gs)}명까지 차이 납니다 (${gs.map((v, c) => className(c) + v).join(' · ')})` });
@@ -819,7 +823,8 @@ function renderRoster() {
       <tbody>${rows}</tbody>
       <tfoot><tr><th>합계</th><th></th><th>${tm}</th><th>${tf}</th><th>${S.students.length}</th><th></th><th></th><th></th></tr></tfoot></table></div>
       <div class="btn-row" style="margin-top:10px"><button class="primary" data-tab="board">다음: 반 배치하기 →</button></div>
-      <p class="hint">반 평균 인원: ${set.numClasses}학급 기준 ${(S.students.length / set.numClasses).toFixed(1)}명 (남 ${(tm / set.numClasses).toFixed(1)}, 여 ${(tf / set.numClasses).toFixed(1)})</p>`
+      <p class="hint">반 평균 인원: ${set.numClasses}학급 기준 ${(S.students.length / set.numClasses).toFixed(1)}명 (남 ${(tm / set.numClasses).toFixed(1)}, 여 ${(tf / set.numClasses).toFixed(1)})${seats(S.students) > S.students.length
+        ? ` · 특수학생 ${seats(S.students) - S.students.length}명을 2명으로 세면 정원 ${(seats(S.students) / set.numClasses).toFixed(1)}명` : ''}</p>`
       : `<div class="empty"><b>아직 올린 명단이 없습니다</b>엑셀 명단을 올리거나 ‘예시 자료로 연습하기’를 눌러 보세요.<br>입력한 자료는 이 컴퓨터의 브라우저에만 저장되고 인터넷으로 보내지지 않습니다.</div>`}
   </div>`;
   bindDrop();
@@ -860,6 +865,7 @@ function refreshRanks() {
   const tot = totals();
   $$('#tab-rank td.tot').forEach(td => { td.textContent = fmtTotal(tot[td.closest('tr').dataset.id]); });
 }
+const tagToggle = s => `<div class="tagtoggle">${TAGS.map(t => `<button class="${s.tags.includes(t.key) ? 'on ' + t.cls : ''}" data-act="tag" data-tag="${t.key}" data-id="${s.id}">${t.label}</button>`).join('')}</div>`;
 function renderRank() {
   const olds = oldClasses();
   const el = $('#tab-rank');
@@ -874,7 +880,7 @@ function renderRank() {
     <td><b>${className(s.newClass) || '–'}</b></td>
     ${RANKS.map(r => `<td style="width:76px"><input type="text" inputmode="numeric" class="rkin" data-f="${r.key}" aria-label="${esc(s.name)} ${r.label} 순위"></td>`).join('')}
     <td class="tot" style="min-width:56px"></td>
-    <td><div class="tagtoggle">${TAGS.map(t => `<button class="${s.tags.includes(t.key) ? 'on ' + t.cls : ''}" data-act="tag" data-tag="${t.key}" data-id="${s.id}">${t.label}</button>`).join('')}</div></td>
+    <td>${tagToggle(s)}</td>
     <td style="width:90px">${s.tags.includes('다문화') ? `<input data-f="nation" value="${esc(s.nation)}" placeholder="국적">` : ''}</td>
     <td class="l" style="min-width:150px"><input data-f="memo" value="${esc(s.memo)}" placeholder="특이사항 내용"></td>
     <td><button class="ghost danger" data-act="del-student" data-id="${s.id}" title="학생 빼기">✕</button></td></tr>`).join('');
@@ -891,7 +897,7 @@ function renderRank() {
   <div class="panel">
     <div class="btn-row" style="margin-bottom:8px"><h2 style="margin:0">${c}반 특이사항</h2><span class="spacer"></span>
       <button data-act="add-student" data-cls="${c}">+ 학생 추가</button></div>
-    <p class="hint">해당하는 것을 눌러 켜고 끕니다. 순위는 여기서 숫자로 고쳐도 됩니다. 이미 있는 순위를 적으면 다른 학생이 한 칸씩 밀립니다.
+    <p class="hint">해당하는 것을 눌러 켜고 끕니다. 특수학급을 켠 학생은 반 정원을 셀 때 2명으로 셉니다. 순위는 여기서 숫자로 고쳐도 됩니다. 이미 있는 순위를 적으면 다른 학생이 한 칸씩 밀립니다.
       엑셀에서 순위나 점수 줄을 복사해 첫 칸에 붙여 넣어도 됩니다. 순위와 특이사항은 배치 화면에 보이기만 하고, 학생을 자동으로 옮기지 않습니다.<br>
       <b>합산</b>은 100점 만점이고 높을수록 상위입니다. 성적은 1위가 40점·마지막이 0점, 생활지도곤란도는 1위가 0점·마지막이 60점이며 사이는 고르게 나눕니다.</p>
     <div class="scroll"><table class="t"><thead>
@@ -955,7 +961,7 @@ function renderBoard() {
   const col = (c, list, label, extraCls) => {
     const n = g => list.filter(s => s.gender === g).length;
     return `<div class="col ${extraCls || ''}" data-cls="${c == null ? '' : c}">
-      <div class="col-h"><div class="nm2">${label} <span class="cnt">${list.length}명</span></div>
+      <div class="col-h"><div class="nm2">${label} <span class="cnt">${list.length}명</span>${seats(list) > list.length ? `<span class="badge t-sped" title="특수학생은 2명으로 셉니다">정원 ${seats(list)}명</span>` : ''}</div>
       <div class="cnt"><span class="badge b-m">남 ${n('남')}</span> <span class="badge b-f">여 ${n('여')}</span></div>
       <div class="stat">평균 합산 <b class="tot">${fmtTotal(mean(list.map(s => tot[s.id])))}</b></div>
       <div class="stat">평균 순위 성적 ${fmtAvg(avgOf(list, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(list, 'diffRank'))}</div>
@@ -973,10 +979,10 @@ function renderBoard() {
     const d = v - m, lim = Math.sqrt(mean(all.map(x => (x - m) ** 2))) * 0.3;
     return `<td class="num ${lim && d < -lim ? 'hi' : lim && d > lim ? 'lo' : ''}">${fmtAvg(v)}</td>`;
   };
-  const olds = oldClasses();
+  const olds = oldClasses(), anySped = S.students.some(s => s.tags.includes(SPED));
   const balRows = cl.map(c => {
     const list = S.students.filter(s => s.newClass === c);
-    return `<tr><td><b>${className(c)}반</b></td><td class="num">${list.filter(s => s.gender === '남').length}</td><td class="num">${list.filter(s => s.gender === '여').length}</td><td class="num"><b>${list.length}</b></td>
+    return `<tr><td><b>${className(c)}반</b></td><td class="num">${list.filter(s => s.gender === '남').length}</td><td class="num">${list.filter(s => s.gender === '여').length}</td><td class="num"><b>${list.length}</b></td>${anySped ? `<td class="num"><b>${seats(list)}</b></td>` : ''}
       ${cellAvg(list, s => tot[s.id])}${RANKS.flatMap(r => GENDERS.map(g => cellAvg(list, s => s[r.key], s => s.gender === g))).join('')}
       ${BAL_TAGS.map(t => `<td class="num">${list.filter(s => s.tags.includes(t)).length || ''}</td>`).join('')}
       <td class="l" style="font-size:12px">${olds.map(o => `${o}반 ${list.filter(s => s.oldClass === o).length}`).join(' · ')}</td></tr>`;
@@ -1012,7 +1018,7 @@ function renderBoard() {
   </div>
   ${ws.length ? `<div class="panel"><h3>확인할 점</h3><div class="warns">${ws.map(w => `<div class="notice ${w.lv === 'err' ? 'err' : w.lv === 'info' ? 'info' : ''}">${esc(w.t)}${w.act ? ` <button data-act="${w.act}">관계 설정</button>` : ''}</div>`).join('')}</div></div>` : ''}
   ${assigned ? `<div class="panel"><h3>반별 균형</h3>
-    <div class="scroll"><table class="t balance"><thead><tr><th>반</th><th>남</th><th>여</th><th>계</th><th>합산<br>점수</th><th>성적<br>순위(남)</th><th>성적<br>순위(여)</th><th>곤란<br>순위(남)</th><th>곤란<br>순위(여)</th>${BAL_TAGS.map(t => `<th>${TAG[t].label.replace(' 곤란', '')}</th>`).join('')}<th class="l">이전반에서 온 학생</th></tr></thead>
+    <div class="scroll"><table class="t balance"><thead><tr><th>반</th><th>남</th><th>여</th><th>계</th>${anySped ? '<th title="특수학생은 2명으로 셉니다">정원<br>(특수 2명)</th>' : ''}<th>합산<br>점수</th><th>성적<br>순위(남)</th><th>성적<br>순위(여)</th><th>곤란<br>순위(남)</th><th>곤란<br>순위(여)</th>${BAL_TAGS.map(t => `<th>${TAG[t].label.replace(' 곤란', '')}</th>`).join('')}<th class="l">이전반에서 온 학생</th></tr></thead>
     <tbody>${balRows}</tbody></table></div>
     <p class="hint">점수와 순위는 평균입니다. 합산 점수(성적 40 + 생활지도곤란도 60)는 높을수록 성적이 좋고 지도가 쉬운 반입니다. 순위는 숫자가 작을수록 성적은 잘하는 학생이, 곤란도는 지도가 어려운 학생이 많습니다. 학년 평균보다 눈에 띄게 작은 반은 <span class="badge" style="background:#fff0e6;color:#a53a12">주황</span>, 큰 반은 <span class="badge" style="background:#eef3ff;color:#1f4fae">파랑</span>입니다. 학년 평균: 합산 ${fmtTotal(mean(S.students.map(s => tot[s.id])))} · 성적 ${fmtAvg(avgOf(S.students, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(S.students, 'diffRank'))}</p></div>` : ''}
   ${assigned ? `<div class="board" style="--n:${cols.length};--rows:${groups.length + 1}">${cols.join('')}</div>`
@@ -1176,7 +1182,8 @@ function openStudent(id) {
       <label>진급반<select data-stu="${s.id}" data-sf="newClass">${sel([['', '미배정'], ...classList().map(c => [c, className(c) + '반'])], s.newClass == null ? '' : s.newClass)}</select></label>
       <label>다시 배치할 때<select data-stu="${s.id}" data-sf="locked">${sel([[false, '옮겨도 됨'], [true, '📌 이 반에 고정']], s.locked)}</select></label>
     </div>
-    <div class="lbl" style="margin-bottom:12px">특이사항<span style="font-weight:400;color:var(--ink)">${esc(noteText(s)) || '없음'}</span></div>
+    <div class="lbl" style="margin-bottom:12px">특이사항 (눌러서 켜고 끄기 · 특수학급은 정원 2명으로 셈)${tagToggle(s).replace('class="tagtoggle"', 'class="tagtoggle" style="justify-content:flex-start"')}
+      ${s.memo || s.nation ? `<span style="font-weight:400;color:var(--ink)">${esc([s.nation && `국적 ${s.nation}`, s.memo].filter(Boolean).join(' · '))}</span>` : ''}</div>
     <h3>관계</h3>
     <div id="rel-list">${relationRows(s.id)}</div>
     <div class="btn-row" style="margin-top:10px">
@@ -1247,7 +1254,9 @@ document.addEventListener('click', e => {
     case 'tag': {
       const s = m.get(b.dataset.id), t = b.dataset.tag;
       s.tags = s.tags.includes(t) ? s.tags.filter(x => x !== t) : [...s.tags, t];
-      commit(); return;
+      commit();
+      if (b.closest('#modal-root')) openStudent(s.id); // 학생 카드에서 눌렀으면 그 창을 새로 그린다
+      return;
     }
     case 'add-student': {
       const list = S.students.filter(s => s.oldClass === cls);

@@ -6,7 +6,7 @@ const XLSX = require('../src/lib/xlsx.full.min.js');
 const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
 const body = src.slice(0, src.indexOf('// ================= 시작 =================')) + `
 ;render = () => {}; toast = m => { last = m; }; persist = () => {}; let last = '';
-return { adoptState, runPlace, className, classNo, plus, genderRanks, importFiles, totals, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, get S() { return S; }, get last() { return last; } };`;
+return { adoptState, runPlace, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, get S() { return S; }, get last() { return last; } };`;
 const any = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : any), apply: () => any, set: () => true });
 const asked = [];
 const app = new Function('document', 'window', 'localStorage', 'XLSX', 'confirm', 'prompt', 'setTimeout', 'clearTimeout', body)(
@@ -99,6 +99,13 @@ for (const c of [1, 2, 3, 4]) for (const k of ['learnRank', 'diffRank']) {
 // 합산 점수: 성적 1위 40점 → 마지막 0점, 곤란도 1위 0점 → 마지막 60점. 하나라도 비면 없다
 load(make([[3, 2]]).map((s, i) => ({ ...s, learnRank: [1, 5, 3, 2, 4][i], diffRank: [5, 1, 3, null, 2][i] })));
 assert.deepStrictEqual(app.S.students.map(s => app.totals()[s.id]), [100, 0, 50, undefined, 25]);
+
+// 특수학생은 정원을 셀 때 2명: 가반 4명(특수 1) = 5, 나반 4명 = 4 → 차이 1이라 경고 없음. 나반이 3명이면 차이 2
+load(make([[4, 4]]).map((s, i) => ({ ...s, newClass: i < 4 ? 0 : 1, tags: i === 0 ? ['특수학급'] : [] })), { settings: { numClasses: 2 } });
+const sizeWarn = () => app.warnings().filter(w => /반별 인원/.test(w.t)).map(w => w.t);
+assert.deepStrictEqual([app.seats(app.S.students), sizeWarn()], [9, []]);
+app.S.students[7].newClass = null;
+assert.deepStrictEqual(sizeWarn(), ['반별 인원 차이가 2명입니다 (가5 · 나3) — 특수학생은 2명으로 셈']);
 
 // 8) 엑셀 올리기
 (async () => {
