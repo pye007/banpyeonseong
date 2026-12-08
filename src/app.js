@@ -56,7 +56,7 @@ function defaultState() {
     v: 3,
     settings: {
       curYear: y, curGrade: 4, curClass: 0 /* 0 = 여러 반 */, newYear: y + 1, newGrade: 5, numClasses: 4,
-      placeBy: 'number', boysFirst: true, leaderName: '',
+      placeBy: 'number', leaderName: '',
     },
     teachers: {},
     students: [],
@@ -121,7 +121,7 @@ const byRank = k => (a, b) => (a[k] == null ? 999 : a[k]) - (b[k] == null ? 999 
 const byLearn = (a, b) => byRank('learnRank')(a, b) || byNo(a, b);
 const inClass = cls => S.students.filter(s => s.oldClass === cls).sort(byNo);
 function placeOrder(cls, g) { return group(cls, g).sort(S.settings.placeBy === 'learn' ? byLearn : byNo); }
-// 서식1의 남녀순위: 반 전체 성적 순위를 남녀로 나누어 다시 1위부터 센 것. 순위가 없으면 빈칸
+// 남녀별 성적 순위(학생 창에 ‘남학생 중 N위’로 보임): 반 전체 성적 순위를 남녀로 나누어 다시 1위부터 센 것
 function genderRanks() {
   const m = {};
   for (const cls of oldClasses()) for (const g of GENDERS) {
@@ -143,6 +143,17 @@ function totals() {
   return m;
 }
 const fmtTotal = v => v == null ? '–' : fmtAvg(v) + '점';
+// 서식1의 총점 순위: 반 전체(남녀 함께)에서 합산 점수가 높은 차례로 1위부터. 같으면 성적 순위, 번호 차례.
+// 성적·곤란도 순위를 둘 다 매긴 학생만 있다
+function totalRanks() {
+  const m = {};
+  for (const cls of oldClasses()) {
+    const list = inClass(cls), n = list.length;
+    const raw = s => 40 * (n - s.learnRank) + 60 * (s.diffRank - 1); // 합산 점수 × (n − 1), 반 안에서 견주기만 한다
+    list.filter(hasRanks).sort((a, b) => raw(b) - raw(a) || a.learnRank - b.learnRank || byNo(a, b)).forEach((s, i) => { m[s.id] = i + 1; });
+  }
+  return m;
+}
 
 // 아직 쓰지 않은 가장 앞 순위
 function nextRank(cls, key) {
@@ -490,8 +501,8 @@ function writeWb(wb, name) {
 function exportResult() {
   if (!S.students.length) return toast('먼저 명단을 올려 주세요', true);
   const set = S.settings;
-  const head = ['진급학년', '진급반', '번호', '이름', '성별', '이전학년', '이전반', '이전번호', '남녀순위', '성적순위', '생활지도곤란도순위', '합산점수', '특이사항'];
-  const rk = genderRanks(), tot = totals();
+  const head = ['진급학년', '진급반', '번호', '이름', '성별', '이전학년', '이전반', '이전번호', '총점순위', '성적순위', '생활지도곤란도순위', '합산점수', '특이사항'];
+  const rk = totalRanks(), tot = totals();
   const rows = [];
   for (const c of classList()) for (const r of newRoster(c)) {
     const s = r.s;
@@ -504,7 +515,7 @@ function exportResult() {
   XLSX.utils.book_append_sheet(wb, ws, '진급반 기준');
   const rows2 = [...S.students].sort((a, b) => a.oldClass - b.oldClass || a.oldNo - b.oldNo)
     .map(s => [set.curGrade, s.oldClass, s.oldNo, s.name, s.gender, className(s.newClass) || '미배정', rk[s.id] || '', noteText(s)]);
-  const ws2 = XLSX.utils.aoa_to_sheet([['학년', '반', '번호', '이름', '성별', '진급반', '남녀순위', '특이사항'], ...rows2]);
+  const ws2 = XLSX.utils.aoa_to_sheet([['학년', '반', '번호', '이름', '성별', '진급반', '총점순위', '특이사항'], ...rows2]);
   setCols(ws2, [6, 6, 6, 12, 6, 8, 8, 30]);
   XLSX.utils.book_append_sheet(wb, ws2, '이전반 기준');
   writeWb(wb, `${set.newYear}학년도 ${set.newGrade}학년 반편성 결과.xlsx`);
@@ -693,37 +704,37 @@ function badIds() {
 }
 
 // ================= 서식 만들기 =================
-// 전출예정 학생은 진급반에서 40번부터 매긴다. 떠나도 남는 학생들의 번호가 꼬이지 않는다
+// 진급반 번호: 2027학년도부터 남녀 구분 없이 가나다순(학급편성 계획 ‘4. 출석부 작성’).
+// 외국인은 김나영(JIN NAYING)처럼 한국어 이름으로 정렬된다.
+// 전출예정 학생은 40번부터 매긴다. 떠나도 남는 학생들의 번호가 꼬이지 않는다
 const LEAVE_NO = 40;
 function newRoster(c) {
   const list = S.students.filter(s => s.newClass === c);
   const leave = s => s.tags.includes('전출예정');
-  const order = arr => S.settings.boysFirst
-    ? [...arr.filter(s => s.gender === '남').sort(byName), ...arr.filter(s => s.gender !== '남').sort(byName)]
-    : [...arr].sort(byName);
+  const order = arr => [...arr].sort((a, b) => byName(a, b) || a.oldClass - b.oldClass || byNo(a, b));
   const stay = order(list.filter(s => !leave(s))), from = Math.max(LEAVE_NO, stay.length + 1);
   return [...stay.map((s, i) => ({ s, no: i + 1 })), ...order(list.filter(leave)).map((s, i) => ({ s, no: from + i }))];
 }
-// 생년월일(서식1)과 학부모연락처(서식2)는 앱이 다루지 않는다. 정해진 서식이라 칸은 두고 비운다
+// 2027학년도 학급편성 계획의 붙임 서식대로. 서식1에 생년월일, 서식2에 학부모연락처 칸은 없다
 function form1Blocks(cls, pageBreak) {
   const set = S.settings;
   const list = S.students.filter(s => s.oldClass === cls).sort((a, b) => a.oldNo - b.oldNo);
-  const rk = genderRanks();
+  const rk = totalRanks();
   const m = list.filter(s => s.gender === '남').length, f = list.filter(s => s.gender === '여').length;
   const rows = [
     { h: 9, cells: [
-      { text: `${set.curYear}학년도  ${set.curGrade}학년 ${cls}반`, cs: 3, bold: true },
-      { text: `(남:${m}명  여:${f}명  계:${list.length}명)`, cs: 2 },
-      { text: `담임  ${S.teachers[cls] || '　　　'}  (인)`, cs: 2, align: 'right' }] },
-    { h: 10, cells: ['번호', '이름', '성별', '생년월일', '남녀\n순위', '진급반', '특이사항\n(비고)'].map(t => ({ text: t, head: true })) },
+      { text: `${set.curYear}학년도  ${set.curGrade}학년 ${cls}반`, cs: 2, bold: true },
+      { text: `(남:${m}명  여:${f}명  계:${list.length}명)`, cs: 3 },
+      { text: `담임  ${S.teachers[cls] || '　　　'}  (인)`, align: 'right' }] },
+    { h: 10, cells: ['번호', '이름', '성별', '총점\n순위', '진급반', '특이사항\n(비고)'].map(t => ({ text: t, head: true })) },
     ...list.map(s => ({ h: 7.5, cells: [
-      { text: s.oldNo }, { text: s.name }, { text: s.gender }, { text: '' }, { text: rk[s.id] || '' },
+      { text: s.oldNo }, { text: s.name }, { text: s.gender }, { text: rk[s.id] || '' },
       { text: className(s.newClass) }, { text: noteText(s), align: 'left' }] })),
   ];
   return [
     { t: 'p', text: '【서식1】 반편성 기초자료', style: 'small', pageBreak },
     { t: 'p', text: '반편성 기초자료', style: 'title', align: 'center' },
-    { t: 'table', cols: [12, 26, 14, 26, 16, 16, 60], headerRows: 2, rows },
+    { t: 'table', cols: [14, 32, 16, 18, 18, 72], headerRows: 2, rows },
   ];
 }
 function form2Blocks(c, pageBreak) {
@@ -734,20 +745,20 @@ function form2Blocks(c, pageBreak) {
     { h: 9, cells: [
       { text: `${set.newYear}학년도`, cs: 3, bold: true },
       { text: `(남:${m}명  여:${f}명  계:${ro.length}명)`, cs: 4 },
-      { text: `${set.newGrade}학년 ${className(c)}반   담임　　　　(인)`, cs: 3, align: 'right' }] },
+      { text: `${set.newGrade}학년 ${className(c)}반   담임　　　　(인)`, cs: 2, align: 'right' }] },
     { h: 7, cells: [
       { text: '학년', rs: 2, head: true }, { text: '반', rs: 2, head: true }, { text: '번호', rs: 2, head: true },
       { text: '이름', rs: 2, head: true }, { text: '성별', rs: 2, head: true }, { text: '이전학적', cs: 3, head: true },
-      { text: '비고', head: true }, { text: '비고', head: true }] },
-    { h: 7, cells: [{ text: '학년', head: true }, { text: '반', head: true }, { text: '번호', head: true }, { text: '(학부모연락처)', head: true }, { text: '특이사항', head: true }] },
+      { text: '비고', head: true }] },
+    { h: 7, cells: [{ text: '학년', head: true }, { text: '반', head: true }, { text: '번호', head: true }, { text: '특이사항', head: true }] },
     ...ro.map(({ s, no }) => ({ h: 7.5, cells: [
       { text: set.newGrade }, { text: className(c) }, { text: no }, { text: s.name }, { text: s.gender },
-      { text: set.curGrade }, { text: s.oldClass }, { text: s.oldNo }, { text: '' }, { text: noteText(s), align: 'left' }] })),
+      { text: set.curGrade }, { text: s.oldClass }, { text: s.oldNo }, { text: noteText(s), align: 'left' }] })),
   ];
   return [
     { t: 'p', text: '【서식2】 진급반 반편성 내역', style: 'small', pageBreak },
     { t: 'p', text: '반편성 내역 [진급반 기준]', style: 'title', align: 'center' },
-    { t: 'table', cols: [10, 10, 10, 24, 11, 11, 10, 11, 30, 43], headerRows: 3, rows },
+    { t: 'table', cols: [11, 11, 11, 28, 12, 12, 11, 12, 62], headerRows: 3, rows },
   ];
 }
 function form3Blocks(pageBreak) {
@@ -854,10 +865,9 @@ function renderRoster() {
         <label>진급 학년도<input type="number" data-set="newYear" value="${set.newYear}"></label>
         <label>진급 학년<select data-set="newGrade">${sel(grades, set.newGrade)}</select></label>
         <label>진급 학급 수 (설정한 학급 수)<input type="number" min="1" max="14" data-set="numClasses" value="${set.numClasses}"></label>
-        <label>진급반 번호 매기기<select data-set="boysFirst">${sel([[true, '남자 앞번호, 여자 뒷번호'], [false, '남녀 구분 없이 가나다순']], set.boysFirst)}</select></label>
       </div>
       <div class="hint">진급 학급 이름: <span class="chips" style="display:inline-flex">${classList().map(c => `<span class="chip">${className(c)}반</span>`).join('')}</span></div>
-      <div class="hint">전출예정 학생은 진급반 명단의 맨 아래, ${LEAVE_NO}번부터 들어갑니다. 떠나도 다른 학생의 번호가 꼬이지 않습니다.</div>
+      <div class="hint">진급반 번호는 남녀 구분 없이 가나다순입니다(2027학년도부터). 전출예정 학생은 진급반 명단의 맨 아래, ${LEAVE_NO}번부터 들어갑니다. 떠나도 다른 학생의 번호가 꼬이지 않습니다.</div>
     </div>
     <div class="panel">
       <h2>2. 학급 명단 엑셀 올리기</h2>
@@ -1097,8 +1107,8 @@ function renderSave() {
   <div class="panel">
     <h2>서식 저장 — 학급편성 계획 붙임 서식</h2>
     <div class="save-grid">
-      <button data-act="hwp-f1" ${has ? '' : 'disabled'}><b>【서식1】 반편성 기초자료</b><span>이전반(현재 반)마다 한 쪽 · 남녀순위·진급반·특이사항</span></button>
-      <button data-act="hwp-f2" ${has ? '' : 'disabled'}><b>【서식2】 반편성 내역</b><span>진급반마다 한 쪽 · ${set.boysFirst ? '남자 앞번호, 여자 뒷번호' : '가나다순 번호'} · 이전학적·특이사항</span></button>
+      <button data-act="hwp-f1" ${has ? '' : 'disabled'}><b>【서식1】 반편성 기초자료</b><span>이전반(현재 반)마다 한 쪽 · 총점순위·진급반·특이사항</span></button>
+      <button data-act="hwp-f2" ${has ? '' : 'disabled'}><b>【서식2】 반편성 내역</b><span>진급반마다 한 쪽 · 남녀 구분 없이 가나다순 번호 · 이전학적·특이사항</span></button>
       <button data-act="hwp-f3" ${has ? '' : 'disabled'}><b>【서식3】 반편성 현황</b><span>학년 1부 · 남녀 총계, 특이사항, 이전반별 인원</span></button>
       <button class="primary" data-act="hwp-all" ${has ? '' : 'disabled'}><b>서식1·2·3 한 파일로</b><span style="color:#dfe8fb">한글(.hwpx) 한 파일에 모두</span></button>
     </div>
@@ -1110,7 +1120,7 @@ function renderSave() {
       <button data-act="work-load">작업 파일 불러오기</button>
       <button data-act="print" ${has ? '' : 'disabled'}>🖨 인쇄</button>
     </div>
-    <p class="hint">한글 파일은 .hwpx 형식입니다. 한글 2014 이상에서 바로 열립니다. 생년월일(서식1)과 학부모연락처(서식2)는 개인정보라 앱이 다루지 않습니다. 서식의 그 칸은 비어 있으니 필요하면 한글에서 적어 주세요. 서식1의 담임 이름은 1단계 ‘불러온 학급’ 표에서 적을 수 있습니다.</p>
+    <p class="hint">한글 파일은 .hwpx 형식입니다. 한글 2014 이상에서 바로 열립니다. 서식은 2027학년도 학급편성 계획의 붙임 서식대로입니다(서식1에 생년월일, 서식2에 학부모연락처 칸 없음). 서식1의 담임 이름은 1단계 ‘불러온 학급’ 표에서 적을 수 있습니다.</p>
   </div>
   <div class="panel">
     <div class="seg">${kinds.map(([k, l]) => `<button class="${UI.preview === k ? 'on' : ''}" data-act="preview" data-kind="${k}">${l}</button>`).join('')}</div>
@@ -1385,7 +1395,6 @@ document.addEventListener('change', e => {
     let v = t.value;
     if (['curYear', 'newYear', 'curGrade', 'curClass', 'newGrade', 'numClasses'].includes(k)) v = num(v) || 0;
     if (k === 'curClass' && v) UI.rankClass = v;
-    if (k === 'boysFirst') v = v === 'true';
     if (k === 'numClasses') {
       v = Math.max(1, Math.min(14, v || 1));
       const over = S.students.filter(s => s.newClass != null && s.newClass >= v).length;

@@ -6,7 +6,7 @@ const XLSX = require('../src/lib/xlsx.full.min.js');
 const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
 const body = src.slice(0, src.indexOf('// ================= 시작 =================')) + `
 ;render = () => {}; toast = m => { last = m; }; persist = () => {}; let last = '';
-return { adoptState, runPlace, exportResult, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, newRoster, get S() { return S; }, get last() { return last; } };`;
+return { adoptState, runPlace, exportResult, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, form3Blocks, newRoster, totalRanks, get S() { return S; }, get last() { return last; } };`;
 const any = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : any), apply: () => any, set: () => true });
 const asked = [], confirmed = [];
 let saved = null; // 내려받은 파일
@@ -134,6 +134,38 @@ load(make([[23, 22]]), { settings: { numClasses: 1 } });
 app.runPlace();
 app.S.students[0].tags = ['전출예정'];
 assert.deepStrictEqual(app.newRoster(0).map(r => r.no).slice(-2), [44, 45]);
+
+// 2027학년도부터 진급반 번호는 남녀 구분 없이 가나다순 (외국인은 한국어 이름으로), 전출예정은 그대로 40번부터
+const mixed = [['다은', '여'], ['가온', '남'], ['나윤', '여'], ['김나영(JIN NAYING)', '여'], ['라온', '남'], ['마루', '남']]
+  .map(([name, gender], i) => ({ id: 'm' + i, oldClass: 1, oldNo: i + 1, name, gender, newClass: 0, tags: name === '라온' ? ['전출예정'] : [] }));
+load(mixed, { settings: { numClasses: 1 } });
+assert.deepStrictEqual(app.newRoster(0).map(r => r.no + r.s.name), ['1가온', '2김나영(JIN NAYING)', '3나윤', '4다은', '5마루', '40라온']);
+
+// 서식1: 2027학년도 계획대로 번호 · 이름 · 성별 · 총점 순위 · 진급반 · 특이사항(비고) — 생년월일 칸 없음.
+// 총점 순위는 반 전체에서 합산 점수가 높은 차례 (둘 다 매긴 학생만)
+load(make([[3, 2]]).map((s, i) => ({ ...s, learnRank: [1, 5, 3, 2, 4][i], diffRank: [5, 1, 3, null, 2][i], newClass: 0 })), { settings: { numClasses: 1 } });
+const f1 = app.form1Blocks(1)[2];
+assert.deepStrictEqual(f1.rows[1].cells.map(c => c.text.replace(/\n/g, ' ')), ['번호', '이름', '성별', '총점 순위', '진급반', '특이사항 (비고)']);
+assert.deepStrictEqual(f1.rows.slice(2).map(r => r.cells[3].text), [1, 4, 2, '', 3]); // 합산 100 · 0 · 50 · – · 25
+// 서식2: 학부모연락처 칸 없이 이전학적(학년 · 반 · 번호) 다음이 비고(특이사항)
+const f2 = app.form2Blocks(0)[2];
+assert.deepStrictEqual(f2.rows[2].cells.map(c => c.text), ['학년', '반', '번호', '특이사항']);
+assert(!JSON.stringify([f1, f2]).includes('생년월일') && !JSON.stringify(f2).includes('연락처'));
+// 서식1 · 2 · 3의 표마다 줄의 칸 수(합친 칸 포함)가 열 수와 같다
+load(app.makeSample().students, { settings: { numClasses: 4 } });
+app.runPlace();
+for (const t of [...app.form1Blocks(1), ...app.form2Blocks(0), ...app.form3Blocks()].filter(b => b.t === 'table')) {
+  const taken = [];
+  t.rows.forEach((r, ri) => {
+    let col = 0;
+    for (const c of r.cells) {
+      while ((taken[ri] || [])[col]) col++;
+      for (let y = 0; y < (c.rs || 1); y++) for (let x = 0; x < (c.cs || 1); x++) (taken[ri + y] = taken[ri + y] || [])[col + x] = true;
+      col += c.cs || 1;
+    }
+    assert.strictEqual(taken[ri].filter(Boolean).length, t.cols.length, `${t.rows[0].cells[0].text} 표 ${ri + 1}째 줄`);
+  });
+}
 
 // 8) 엑셀 올리기
 (async () => {
