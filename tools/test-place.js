@@ -7,7 +7,7 @@ global.JSZip = require('../src/lib/jszip.min.js'); // 명단 양식 꾸미기
 const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
 const body = src.slice(0, src.indexOf('// ================= 시작 =================')) + `
 ;render = () => {}; toast = m => { last = m; }; persist = () => {}; let last = '';
-return { adoptState, runPlace, runBalance, balanceSums, isBalanced, spedIn, pct, undo, BAL_GAP, exportResult, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, form3Blocks, newRoster, totalRanks, downloadTemplate, exportClass, twinPairs, setTwin, seats, get S() { return S; }, get last() { return last; } };`;
+return { adoptState, runPlace, runBalance, balanceSums, isBalanced, spedIn, pct, undo, BAL_GAP, exportResult, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, form3Blocks, newRoster, totalRanks, downloadTemplate, exportClass, twinGroups, setTwin, seats, get S() { return S; }, get last() { return last; } };`;
 const any = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : any), apply: () => any, set: () => true });
 const asked = [], confirmed = [];
 let saved = null; // 내려받은 파일
@@ -563,14 +563,14 @@ for (const t of [...app.form1Blocks(1), ...app.form2Blocks(0), ...app.form3Block
   {
     const { students, twins } = app.makeSample();
     app.adoptState({ v: 3, students, settings: { numClasses: 4 } });
-    let tp = app.twinPairs();
-    assert.deepStrictEqual([tp.pairs.length, tp.alone.length, tp.pairs[0].r], [1, 0, null]);
+    let tp = app.twinGroups();
+    assert.deepStrictEqual([tp.groups.length, tp.alone.length, tp.groups[0].type, tp.groups[0].ms.length], [1, 0, '', 2]);
     app.runPlace();
     const [a, b] = twins.map(id => app.S.students.find(s => s.id === id));
     const seatMap = () => JSON.stringify([0, 1, 2, 3].map(c => ['남', '여'].map(g => app.seats(app.S.students.filter(s => s.newClass === c && s.gender === g)))));
     const seats0 = seatMap();
     for (const type of ['together', 'apart', 'together']) {
-      app.setTwin(a.id, b.id, type);
+      app.setTwin([a.id, b.id], type);
       assert.strictEqual(a.newClass === b.newClass, type === 'together', `${type}: ${app.S.lastMsg}`);
       assert.strictEqual(seatMap(), seats0, '반 · 남녀 정원 그대로');
     }
@@ -580,18 +580,102 @@ for (const t of [...app.form1Blocks(1), ...app.form2Blocks(0), ...app.form3Block
     const placed = app.S.students.map(s => s.newClass);
     app.runPlace();
     assert.deepStrictEqual(app.S.students.map(s => s.newClass), placed);
-    app.setTwin(a.id, b.id, '');
-    assert.deepStrictEqual([app.S.relations.length, app.twinPairs().pairs.length], [0, 1]);
+    app.setTwin([a.id, b.id], '');
+    assert.deepStrictEqual([app.S.relations.length, app.twinGroups().groups.length], [0, 1]);
     // 짝을 못 찾은 쌍둥이: 짝을 고르면 짝에도 쌍둥이 표시가 붙고 한 쌍이 된다
     const c = app.S.students.find(s => s.oldClass === 3 && !s.name.startsWith(a.name[0]));
     const d = app.S.students.find(s => s.oldClass === 4 && s.gender !== c.gender && !s.name.startsWith(a.name[0]) && !s.name.startsWith(c.name[0]));
     c.tags.push('쌍둥이');
-    tp = app.twinPairs();
-    assert.deepStrictEqual([tp.pairs.length, tp.alone.map(s => s.name)], [1, [c.name]]);
-    app.setTwin(c.id, d.id, 'apart');
-    tp = app.twinPairs();
-    assert(d.tags.includes('쌍둥이') && tp.pairs.length === 2 && !tp.alone.length && c.newClass !== d.newClass);
+    tp = app.twinGroups();
+    assert.deepStrictEqual([tp.groups.length, tp.alone.map(s => s.name)], [1, [c.name]]);
+    app.setTwin([c.id, d.id], 'apart');
+    tp = app.twinGroups();
+    assert(d.tags.includes('쌍둥이') && tp.groups.length === 2 && !tp.alone.length && c.newClass !== d.newClass);
     console.log('쌍둥이 짝 · 다른 반 / 같은 반 확인');
+  }
+
+  // 20) 세쌍둥이: 성이 같은 쌍둥이 표시 학생 셋은 한 묶음. ‘모두 다른 반’을 누르면 세 학생 사이 관계가 다 정해지고(셋째도 짝 없음으로
+  // 남지 않음) 세 반으로 나뉜다(정원 그대로). 일부만 정하면 ‘some’으로 알려 주고, 다시 배치해도 그대로
+  {
+    const st = make(Array(7).fill([12, 12])).map(s => ({ ...s, learnRank: s.oldNo, diffRank: 25 - s.oldNo, tags: [] }));
+    const tri = ['1남3', '1여2', '5남5']; // 1반의 둘은 규칙대로면 가반 · 나반이 아니라 같은 반이 될 수도 있게 섞음
+    tri.forEach((id, i) => Object.assign(st.find(s => s.id === id), { name: `${'김'}${['하나', '두리', '세찌'][i]}`, tags: ['쌍둥이'], memo: '세쌍둥이' }));
+    Object.assign(st.find(s => s.id === '2여7'), { name: '박쌍둥', tags: ['쌍둥이'] }); // 짝이 이 학년에 없는 쌍둥이
+    load(st, { settings: { numClasses: 7 } });
+    let tg = app.twinGroups();
+    assert.deepStrictEqual([tg.groups.map(g => g.ms.map(s => s.id)), tg.alone.map(s => s.name)], [[['1남3', '1여2', '5남5']], ['박쌍둥']]);
+    app.runPlace();
+    const get = id => app.S.students.find(s => s.id === id);
+    const seatMap = () => JSON.stringify([0, 1, 2, 3, 4, 5, 6].map(c => ['남', '여'].map(g => app.seats(app.S.students.filter(s => s.newClass === c && s.gender === g)))));
+    const seats0 = seatMap();
+    // 둘째 · 셋째만 먼저 정하면 일부만 정함
+    app.setTwin(['1여2', '5남5'], 'apart');
+    assert.strictEqual(app.twinGroups().groups[0].type, 'some');
+    assert(app.warnings().some(w => /쌍둥이 학생 김하나, 김두리, 김세찌/.test(w.t)), JSON.stringify(app.warnings()));
+    for (const type of ['together', 'apart']) {
+      app.setTwin(tri, type);
+      tg = app.twinGroups();
+      const at3 = tri.map(id => get(id).newClass);
+      assert.strictEqual(new Set(at3).size, type === 'apart' ? 3 : 1, `${type}: ${app.S.lastMsg}`);
+      assert.deepStrictEqual([tg.groups[0].type, tg.groups[0].rels.length, app.S.relations.length], [type, 3, 3]);
+      assert.strictEqual(seatMap(), seats0, '반 · 남녀 정원 그대로');
+      assert(/모두/.test(app.S.lastMsg), app.S.lastMsg);
+    }
+    assert(!app.warnings().some(w => /김하나|조건/.test(w.t)), JSON.stringify(app.warnings()));
+    app.runPlace(true); // 옮긴 학생도 규칙대로: 세 관계는 배치가 지킨다
+    assert.strictEqual(new Set(tri.map(id => get(id).newClass)).size, 3, app.S.lastMsg);
+    const placed = app.S.students.map(s => s.newClass).join();
+    app.runPlace();
+    assert.strictEqual(app.S.students.map(s => s.newClass).join(), placed, '다시 눌러도 같다');
+    // 메모에 ‘세쌍둥이’가 없고 예전처럼 둘만 짝을 정해 두었으면 셋째는 짝을 못 찾은 학생. 셋째에게 짝을 고르면(화면은 그 짝의 묶음 모두를 넘김)
+    // 세 학생이 한 묶음이 된다
+    for (const id of tri) get(id).memo = '';
+    app.S.relations = [];
+    app.setTwin(['1여2', '5남5'], 'apart');
+    tg = app.twinGroups();
+    assert.deepStrictEqual([tg.groups.map(g => g.ms.length), tg.alone.map(s => s.name)], [[2], ['김하나', '박쌍둥']]);
+    app.setTwin(['1남3', ...tg.groups[0].ms.map(s => s.id)], 'apart');
+    tg = app.twinGroups();
+    assert.deepStrictEqual([tg.groups.map(g => [g.ms.length, g.type]), tg.alone.map(s => s.name)], [[[3, 'apart']], ['박쌍둥']]);
+    console.log('세쌍둥이', tri.map(id => app.className(get(id).newClass)).join(' · '));
+  }
+
+  // 21) 정원이 고르게 나뉘지 않으면(22 · 23) 특수학생이 있는 반은 적은 쪽이 되지 않는다. 적은 쪽이면 특수학생 반의 실제 학생이 2명 적다
+  // (정원 22 = 실제 21명 + 1, 다른 반 23명). 7개 반 · 전출예정이 반마다 하나여도, 다시 눌러도 같다
+  {
+    const N = 7, cls = [...Array(N).keys()];
+    for (let t = 0; t < 150; t++) {
+      const st = [];
+      for (let c = 1; c <= N; c++) {
+        const size = 22 + rnd(5), b = Math.round(size / 2) + rnd(3) - 1;
+        for (let i = 0; i < size; i++) st.push({ id: `${c}-${i}`, oldClass: c, oldNo: i + 1, name: `가짜${c}-${i}`, gender: i < b ? '남' : '여', learnRank: i + 1, diffRank: size - i, tags: [] });
+      }
+      const free = f => st.filter(s => !s.tags.length && f(s));
+      for (let k = 1 + rnd(2); k > 0; k--) { const l = free(() => true); l[rnd(l.length)].tags.push('특수학급'); }
+      for (let c = 1; c <= N; c++) { const l = free(s => s.oldClass === c); l[rnd(l.length)].tags.push('전출예정'); }
+      load(st, { settings: { numClasses: N } });
+      app.runPlace();
+      const inC = c => app.S.students.filter(s => s.newClass === c);
+      const seat = cls.map(c => app.seats(inC(c))), hi = Math.max(...seat), sped = c => inC(c).some(s => s.tags.includes('특수학급') && !s.tags.includes('전출예정'));
+      const msg = `정원 ${seat.join(' ')} · 특수반 ${cls.filter(sped).map(app.className).join('')}`;
+      assert(spread(seat) <= 1, msg);
+      assert(!(cls.some(c => sped(c) && seat[c] < hi) && cls.some(c => !sped(c) && seat[c] === hi)), msg);
+      assert(!app.warnings().some(w => /정원 적은 반/.test(w.t)), msg);
+      const once = app.S.students.map(s => s.newClass).join();
+      app.runPlace();
+      assert.strictEqual(app.S.students.map(s => s.newClass).join(), once, '다시 눌러도 같다');
+    }
+    // 직접 옮겨 특수학생 반이 적은 쪽이 되면 ‘확인할 점’에 알려 준다
+    load(make([[3, 3], [3, 3], [3, 3]]).map(s => ({ ...s, tags: s.id === '1남1' ? ['특수학급'] : [] })), { settings: { numClasses: 3 } }); // 정원 19 = 7 · 6 · 6
+    app.runPlace();
+    const seat3 = () => [0, 1, 2].map(c => app.seats(app.S.students.filter(s => s.newClass === c)));
+    const spedAt = app.S.students.find(s => s.id === '1남1').newClass;
+    assert.strictEqual(seat3()[spedAt], Math.max(...seat3()), `정원 ${seat3()}`);
+    const mover = app.S.students.find(s => s.newClass === spedAt && s.id !== '1남1');
+    const to = [0, 1, 2].find(c => c !== spedAt && seat3()[c] < Math.max(...seat3()));
+    mover.newClass = to;
+    assert(app.warnings().some(w => /정원 적은 반이 되어/.test(w.t)), `${seat3()} ${JSON.stringify(app.warnings())}`);
+    console.log('특수학생 반은 정원 적은 쪽이 되지 않음 · 직접 옮기면 알림');
   }
   console.log('모두 통과');
 })().catch(e => { console.error(e); process.exit(1); });

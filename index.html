@@ -1550,7 +1550,9 @@ function keepTeacherClasses(kept, slot, used) {
 // 학생을 많은 반에서 적은 반으로 하나씩 옮긴다. 고르는 차례: 특수학생이 아닌 학생 → 옮긴 뒤 현재 반 아이들이 덜 치우치는 학생 →
 // 생활지도 · 학습부진 표시가 없고 성적 · 곤란도가 가운데에 가까운 학생(반 분위기를 덜 바꾸게). taken 은 이미 맞바꾼 학생.
 // slot 을 주면 규칙 자리에서 맞춘다: 특수학생 때문에 규칙대로만 놓아도 정원이 2명 차이 날 때가 있어, 이것까지 규칙으로 친다.
-// 교사가 정한 학생도 규칙 자리(slot)에 있는 것으로 보고 그 자리를 옮기므로, 교사가 반을 바꿔도 다시 배치할 때마다 같은 결과가 나온다
+// 교사가 정한 학생도 규칙 자리(slot)에 있는 것으로 보고 그 자리를 옮기므로, 교사가 반을 바꿔도 다시 배치할 때마다 같은 결과가 나온다.
+// 정원이 고른데(차이 1명) 특수학생이 있는 반이 정원 적은 쪽이면, 특수학생이 없는 많은 쪽 반에서 하나를 데려온다(why: 'sped').
+// 돌려주는 것: [옮긴 학생, 원래 반, 간 반, 'gap' | 'sped'] 들
 function evenOut(kept, taken, slot) {
   const N = S.settings.numClasses, size = {}, mix = {}, moved = [];
   const where = s => (slot && slot.has(s.id) ? slot.get(s.id) : s.newClass);
@@ -1580,18 +1582,25 @@ function evenOut(kept, taken, slot) {
     } else if (spreadOf() > 1) {
       for (const src of top(cl, c => seatsIn(c))) for (const dst of top(cl, c => -seatsIn(c)))
         for (const g of GENDERS) if (seatsIn(src, g) > seatsIn(dst, g)) ways.push({ g, src, dst });
+    } else {
+      // 정원이 고르게 나뉘지 않아 한 명 적은 반이 생길 때, 특수학생이 있는 반이 그 적은 쪽이면 특수학생이 없는 많은 쪽 반에서
+      // 하나를 데려온다. 특수학생 반은 2명으로 세어 이미 실제 학생이 한 명 적은데, 정원까지 적으면 실제 학생이 2명 적어진다
+      // (정원 22 · 23 → 실제 21 · 23명). 데려와도 정원은 22 · 23 그대로, 실제 학생 차이는 1명이 된다
+      const sped = c => S.students.some(s => where(s) === c && seatOf(s) === 2), hi = Math.max(...cl.map(c => seatsIn(c)));
+      for (const dst of cl.filter(c => sped(c) && seatsIn(c) < hi)) for (const src of cl.filter(c => !sped(c) && seatsIn(c) === hi))
+        for (const g of GENDERS) if (seatsIn(src, g) > seatsIn(dst, g)) ways.push({ g, src, dst, why: 'sped' });
     }
     if (!ways.length) break;
     // 그 가운데 옮긴 뒤 현재 반 아이들이 가장 덜 치우치는 학생 하나(같으면 전체 정원이 많은 반 → 적은 반, 가운데에 가까운 학생)
-    const p = ways.flatMap(({ g, src, dst }) => S.students
+    const p = ways.flatMap(({ g, src, dst, why }) => S.students
       .filter(o => where(o) === src && o.gender === g && movable(o) && !leaving(o))
-      .map(o => ({ o, src, dst, sp: seatOf(o) === 2 ? 1 : 0, r: breaksRelation(o, dst, where), t: 2 * (mix[o.oldClass][dst] - mix[o.oldClass][src]) + 2, w: seatsIn(dst) - seatsIn(src), d: middle(o) })))
+      .map(o => ({ o, src, dst, why, sp: seatOf(o) === 2 ? 1 : 0, r: breaksRelation(o, dst, where), t: 2 * (mix[o.oldClass][dst] - mix[o.oldClass][src]) + 2, w: seatsIn(dst) - seatsIn(src), d: middle(o) })))
       .sort((x, y) => x.sp - y.sp || x.r - y.r || x.t - y.t || x.w - y.w || x.d - y.d || x.o.oldClass - y.o.oldClass || byNo(x.o, y.o) || x.dst - y.dst)[0];
     if (!p) break;
     if (slot && kept.has(p.o.id)) slot.set(p.o.id, p.dst); else p.o.newClass = p.o.snakeClass = p.dst;
     mix[p.o.oldClass][p.src]--; mix[p.o.oldClass][p.dst]++;
     if (!slot) taken.add(p.o.id);
-    moved.push([p.o, p.src, p.dst]);
+    moved.push([p.o, p.src, p.dst, p.why || 'gap']);
   }
   return moved;
 }
@@ -1632,47 +1641,67 @@ function fixRelations(list, stay, slot) {
   return out;
 }
 const swapText = list => list.map(([x, o, f, d]) => `${x.name} ${className(f)}→${className(d)}(대신 ${o.name} ${className(d)}→${className(f)})`).join(', ');
-// 쌍둥이 짝: ① 이미 관계를 정한 두 쌍둥이 ② 메모에 상대 이름이 있으면(쌍둥이(권예준)) ③ 성이 같은 쌍둥이가 둘뿐이면. 못 찾으면 alone
-function twinPairs() {
-  const tw = S.students.filter(s => s.tags.includes('쌍둥이')), used = new Set(), pairs = [];
-  const relOf = (a, b) => S.relations.find(r => (r.a === a.id && r.b === b.id) || (r.a === b.id && r.b === a.id)) || null;
-  const take = (a, b) => { used.add(a.id); used.add(b.id); pairs.push({ a, b, r: relOf(a, b) }); };
-  for (const r of S.relations) {
-    const a = tw.find(s => s.id === r.a), b = tw.find(s => s.id === r.b);
-    if (a && b && !used.has(a.id) && !used.has(b.id)) take(a, b);
+const relOf = (a, b) => S.relations.find(r => (r.a === a.id && r.b === b.id) || (r.a === b.id && r.b === a.id)) || null;
+const pairsIn = ms => ms.flatMap((a, i) => ms.slice(i + 1).map(b => [a, b]));
+const multiName = n => (['', '', '', '세', '네', '다섯'][n] || n) + '쌍둥이';
+// 쌍둥이 · 세쌍둥이 묶음. 쌍둥이 표시를 한 학생끼리 ① 관계를 정했거나 ② 메모에 상대 이름이 있거나(쌍둥이(권예준)) ③ 성이 같고 둘 다
+// 메모에 ‘세쌍둥이’라고 적었으면 한 묶음으로 잇는다. ④ 그래도 혼자인 학생 가운데 성이 같은 학생이 둘이면 쌍둥이, 셋이면 세쌍둥이로 본다.
+// 못 찾으면 alone(짝을 고르면 관계로 이어진다).
+// 묶음마다 ms(현재 반 · 번호 차례), rels(그 안의 관계), type: 모든 두 학생 사이가 같은 관계면 'apart' | 'together',
+// 관계가 하나도 없으면 '', 일부만 정했거나 섞였으면 'some'
+function twinGroups() {
+  const tw = S.students.filter(s => s.tags.includes('쌍둥이')).sort((a, b) => a.oldClass - b.oldClass || byNo(a, b));
+  const up = new Map(tw.map(s => [s.id, s.id]));
+  const root = id => { while (up.get(id) !== id) id = up.get(id); return id; };
+  const join = (a, b) => { const x = root(a.id), y = root(b.id); if (x !== y) up.set(x, y); };
+  const byId = new Map(tw.map(s => [s.id, s]));
+  for (const r of S.relations) if (byId.has(r.a) && byId.has(r.b)) join(byId.get(r.a), byId.get(r.b));
+  for (const a of tw) for (const o of tw) if (a !== o && (a.memo || '').includes(o.name)) join(a, o);
+  const sur = s => s.name.trim().charAt(0), many = s => /세\s*쌍|삼\s*쌍|삼둥|[네넷]\s*쌍/.test(s.memo || '');
+  for (const a of tw) for (const o of tw) if (a !== o && sur(a) === sur(o) && many(a) && many(o)) join(a, o); // 메모에 ‘세쌍둥이’라 적은 같은 성 학생
+  const sizeOf = s => tw.filter(o => root(o.id) === root(s.id)).length;
+  const single = tw.filter(s => sizeOf(s) === 1);
+  for (const a of single) {
+    const same = single.filter(o => sur(o) === sur(a));
+    if (same.length === 2 || same.length === 3) same.forEach(o => join(o, same[0]));
   }
-  for (const a of tw) {
-    if (used.has(a.id)) continue;
-    const b = tw.find(o => o !== a && !used.has(o.id) && ((a.memo || '').includes(o.name) || (o.memo || '').includes(a.name)));
-    if (b) take(a, b);
+  const groups = [], seen = new Set();
+  for (const s of tw) {
+    const k = root(s.id);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const ms = tw.filter(o => root(o.id) === k);
+    if (ms.length < 2) continue;
+    const ts = pairsIn(ms).map(([a, b]) => (relOf(a, b) || {}).type || '');
+    groups.push({ ms, rels: pairsIn(ms).map(([a, b]) => relOf(a, b)).filter(Boolean), type: ts.every(t => t === ts[0]) ? ts[0] : 'some' });
   }
-  const sur = s => s.name.trim().charAt(0);
-  for (const a of tw) {
-    if (used.has(a.id)) continue;
-    const same = tw.filter(o => !used.has(o.id) && sur(o) === sur(a));
-    if (same.length === 2) take(same[0], same[1]);
-  }
-  pairs.sort((p, q) => p.a.oldClass - q.a.oldClass || byNo(p.a, q.a));
-  return { pairs, alone: tw.filter(s => !used.has(s.id)) };
+  return { groups, alone: tw.filter(s => sizeOf(s) === 1) };
 }
-// 쌍둥이 두 학생을 다른 반('apart') / 같은 반('together') / 정하지 않음('')으로. 짝에 쌍둥이 표시가 없으면 붙인다.
-// 이미 배치했고 어긋나면 한 학생을 같은 성별 · 비슷한 학생과 맞바꿔 바로 맞춘다(교사가 옮긴 것으로 남음)
-function setTwin(aId, bId, type) {
-  const m = stuMap(), a = m.get(aId), o = m.get(bId);
-  if (!a || !o || a === o) return toast('짝이 될 학생을 먼저 고르세요', true);
-  let r = S.relations.find(x => (x.a === a.id && x.b === o.id) || (x.a === o.id && x.b === a.id));
-  if ((r ? r.type : '') === type && o.tags.includes('쌍둥이')) return;
-  pushHistory(`쌍둥이 ${a.name} · ${o.name}`);
-  for (const s of [a, o]) if (!s.tags.includes('쌍둥이')) s.tags = TAGS.map(x => x.key).filter(k => k === '쌍둥이' || s.tags.includes(k));
-  if (!type) S.relations = S.relations.filter(x => x !== r);
-  else if (r) r.type = type;
-  else S.relations.push(r = { id: uid(), a: a.id, b: o.id, type, memo: '쌍둥이' });
+// 쌍둥이 · 세쌍둥이(ids)를 모두 다른 반('apart') / 모두 같은 반('together') / 정하지 않음('')으로: 두 학생마다 관계를 정한다.
+// 쌍둥이 표시가 없는 학생에는 붙인다. 이미 배치했고 어긋나면 같은 성별 · 비슷한 학생과 맞바꿔 바로 맞춘다(교사가 옮긴 것으로 남음)
+function setTwin(ids, type) {
+  const m = stuMap(), ms = [...new Set(ids)].map(id => m.get(id)).filter(Boolean);
+  if (ms.length < 2) return toast('짝이 될 학생을 먼저 고르세요', true);
+  const pairs = pairsIn(ms);
+  if (pairs.every(([a, b]) => (relOf(a, b) || {}).type === (type || undefined)) && ms.every(s => s.tags.includes('쌍둥이'))) return;
+  const who = ms.map(s => s.name).join(' · ');
+  pushHistory(`쌍둥이 ${who}`);
+  for (const s of ms) if (!s.tags.includes('쌍둥이')) s.tags = TAGS.map(x => x.key).filter(k => k === '쌍둥이' || s.tags.includes(k));
+  const rels = [];
+  for (const [a, b] of pairs) {
+    let r = relOf(a, b);
+    if (!type) { S.relations = S.relations.filter(x => x !== r); continue; }
+    if (r) r.type = type;
+    else S.relations.push(r = { id: uid(), a: a.id, b: b.id, type, memo: ms.length > 2 ? multiName(ms.length) : '쌍둥이' });
+    rels.push(r);
+  }
   const label = type === 'apart' ? '다른 반' : type === 'together' ? '같은 반' : '';
-  let msg = label ? `${a.name} · ${o.name}: ${label}으로 정했습니다` : `${a.name} · ${o.name}: 정하지 않음으로 바꿨습니다`;
-  if (label && validClass(a) && validClass(o)) {
-    const sw = fixRelations([r], s => s.locked || (isMoved(s) && s !== a && s !== o));
-    const ok = type === 'apart' ? a.newClass !== o.newClass : a.newClass === o.newClass;
-    msg += sw.length ? `. 맞추려고 맞바꿨습니다: ${swapText(sw)}` : ok ? ` (지금 ${className(a.newClass)}반 · ${className(o.newClass)}반이라 그대로)` : '. 맞바꿀 학생이 없어(📌고정 등) 직접 옮겨 주세요';
+  let msg = label ? `${who}: ${ms.length > 2 ? '모두 ' : ''}${label}으로 정했습니다` : `${who}: 정하지 않음으로 바꿨습니다`;
+  if (label && ms.every(validClass)) {
+    const sw = fixRelations(rels, s => s.locked || (isMoved(s) && !ms.includes(s)));
+    const ok = rels.every(r => (type === 'apart') === (m.get(r.a).newClass !== m.get(r.b).newClass));
+    msg += sw.length ? `. 맞추려고 맞바꿨습니다: ${swapText(sw)}${ok ? '' : '. 그래도 다 맞지 않아 직접 옮겨 주세요'}`
+      : ok ? ` (지금 ${ms.map(s => className(s.newClass) + '반').join(' · ')}이라 그대로)` : '. 맞바꿀 학생이 없어(📌고정 등) 직접 옮겨 주세요';
   }
   S.lastMsg = msg;
   toast(msg);
@@ -1719,11 +1748,14 @@ function runPlace(all) {
   const { pairs, alone } = keepTeacherClasses(kept, slot, taken);
   const evened = kept.size ? evenOut(kept, taken) : [];
   const names = list => list.slice(0, 6).join(', ') + (list.length > 6 ? ` 외 ${list.length - 6}쌍` : '');
+  const moveText = list => list.map(([s, a, b]) => `${s.name} ${className(a)}→${className(b)}`).join(', ');
+  const gapFix = ruled.filter(x => x[3] !== 'sped'), spedFix = ruled.filter(x => x[3] === 'sped');
   S.lastMsg = `배치 완료 (${S.settings.placeBy === 'learn' ? '성적순' : '번호순'}). 현재 반마다 시작 반을 한 칸씩 밀었습니다. 한 바퀴를 못 채우고 남는 학생은 그 성별 정원이 적은 반부터 넣어 반 인원을 고르게 했습니다.${S.students.some(s => s.tags.includes(SPED)) ? ' 특수학생은 2명으로 세어, 그 학생이 들어간 반은 같은 성별의 다음 차례를 한 번 건너뛰었습니다(남녀 정원을 고르게).' : ''}${leavers ? ` 전출예정 학생 ${leavers}명은 곧 떠나므로 반 인원에서 빼고, 반마다 고르게 따로 나눴습니다(진급반 명단 ${LEAVE_NO}번부터).` : ''}`
     + (kept.size ? ` 📌고정 · 직접 옮김 · 받아온 반 ${kept.size}명은 그대로 두었습니다.` : '')
     + (pairs.length ? ` 그 반에 있던 같은 성별 학생 ${pairs.length}명을 대신 맞바꿨습니다(같은 현재 반 아이들이 몰리지 않게, 생활지도곤란도 · 성적이 비슷한 학생으로): ${names(pairs.map(([k, p]) => `${k.name} ↔ ${p.name}`))}.` : '')
     + (alone.length ? ` 맞바꿀 학생이 없던 학생: ${alone.map(s => s.name).join(', ')}.` : '')
-    + (ruled.length ? ` 특수학생 때문에 정원이 2명 차이 나서 ${ruled.map(([s, a, b]) => `${s.name} ${className(a)}→${className(b)}`).join(', ')}(으)로 맞췄습니다.` : '')
+    + (gapFix.length ? ` 특수학생 때문에 정원이 2명 차이 나서 ${moveText(gapFix)}(으)로 맞췄습니다.` : '')
+    + (spedFix.length ? ` 특수학생이 있는 반이 정원 적은 반이 되지 않게(특수학생을 2명으로 세어 실제 학생이 2명까지 적어지지 않게) ${moveText(spedFix)}(으)로 옮겼습니다.` : '')
     + (related.length ? ` ‘다른 반 · 같은 반’ 관계를 지키려고 ${related.length}쌍을 맞바꿨습니다: ${swapText(related)}.` : '')
     + (evened.length ? ` 반 인원을 맞추려고 ${evened.length}명을 옮겼습니다: ${names(evened.map(([s, a, b]) => `${s.name} ${className(a)}→${className(b)}`)).replace('쌍', '명')}.` : '')
     + ' 순위 때문에 자동으로 옮긴 학생은 없습니다.';
@@ -1784,6 +1816,9 @@ function balanceClasses() {
   };
   // ① 특수학생 나누기: 특수학생이 가장 많은 반의 특수학생을 가장 적은 반으로 보내고, 그 반의 같은 성별 학생 둘을 데려온다.
   // 고르는 차례: 관계를 깨지 않음 → 현재 반 아이들이 덜 치우침(보통 둘 가운데 하나는 특수학생과 같은 현재 반) → 평균 순위가 고르게
+  // 특수학생을 받을 반은 정원 적은 반(한 명 적은 쪽)이 아닌 반을 먼저 고른다. 정원은 바뀌지 않으므로, 적은 반이 받으면 특수학생 반의
+  // 실제 학생이 2명 적어진다(배치하기의 evenOut 과 같은 까닭)
+  const seatCnt = cl.map(c => seats(S.students.filter(s => validClass(s) && s.newClass === c))), seatHi = Math.max(...seatCnt);
   for (let guard = 0; guard < S.students.length; guard++) {
     const sp = spedIn(), hi = Math.max(...sp), lo = Math.min(...sp);
     if (hi - lo <= 1) break;
@@ -1796,11 +1831,11 @@ function balanceClasses() {
         const pool = movable.filter(o => !used.has(o) && o.newClass === Y && o.gender === a.gender && !o.tags.includes(SPED) && !breaksRelation(o, X));
         for (let i = 0; i < pool.length; i++) for (let j = i + 1; j < pool.length; j++) {
           const moves = [[a, X, Y], [pool[i], Y, X], [pool[j], Y, X]];
-          const t = tiltOf(moves);
+          const t = tiltOf(moves), short = seatCnt[Y] < seatHi ? 1 : 0;
           for (const [s, f, to] of moves) balanceMove(b, s, f, to, 1);
           const c = balanceCost(b);
           for (const [s, f, to] of moves) balanceMove(b, s, f, to, -1);
-          if (!best || t < best.t || (t === best.t && c < best.c)) best = { moves, t, c };
+          if (!best || short < best.short || (short === best.short && (t < best.t || (t === best.t && c < best.c)))) best = { moves, short, t, c };
         }
       }
     }
@@ -1890,6 +1925,13 @@ function warnings() {
       const gs = classList().map(c => seats(S.students.filter(s => s.newClass === c && s.gender === g)));
       if (Math.max(...gs) - Math.min(...gs) > 2) out.push({ lv: 'warn', t: `${g}학생 수가 반마다 ${Math.max(...gs) - Math.min(...gs)}명까지 차이 납니다 (${gs.map((v, c) => className(c) + v).join(' · ')})${spedNote}` });
     }
+    // 특수학생 반이 정원 적은 쪽이면 실제 학생이 2명 적다(배치하기는 이렇게 두지 않지만, 직접 옮기면 생길 수 있다)
+    const hi = Math.max(...sizes), sped = c => S.students.some(s => s.newClass === c && seatOf(s) === 2);
+    const low = classList().filter(c => sped(c) && sizes[c] < hi), full = classList().filter(c => !sped(c) && sizes[c] === hi);
+    if (Math.max(...sizes) - Math.min(...sizes) <= 1 && low.length && full.length) {
+      const real = c => S.students.filter(s => s.newClass === c && !leaving(s)).length;
+      out.push({ lv: 'info', t: `특수학생이 있는 ${low.map(c => `${className(c)}반(정원 ${sizes[c]}명 · 실제 학생 ${real(c)}명)`).join(', ')}이 정원 적은 반이 되어, 특수학생이 없는 ${full.map(c => className(c) + '반').join(' · ')}(${hi}명)보다 실제 학생이 ${hi - Math.min(...low.map(real))}명 적습니다. ${full.length > 1 ? '그 가운데 한 반' : className(full[0]) + '반'}에서 같은 성별 학생 하나를 옮기면 정원 차이는 그대로 1명이고 실제 학생 차이는 줄어듭니다(‘다시 배치하기’도 이렇게 맞춥니다). 일부러 적게 둔 것이면 그대로 두세요.` });
+    }
   }
   if (S.settings.placeBy === 'learn' && S.students.some(s => s.newClass != null)) {
     const no = S.students.filter(s => s.learnRank == null).length;
@@ -1897,7 +1939,8 @@ function warnings() {
   }
   const on = oldClasses().length;
   if (on > 1 && on !== N) out.push({ lv: 'info', t: `현재 반은 ${on}개인데 진급 학급 수는 ${N}개로 되어 있습니다. 다르면 1단계 ‘기본 설정’에서 고친 뒤 다시 배치해 주세요.` });
-  const twins = S.students.filter(s => s.tags.includes('쌍둥이') && !S.relations.some(r => r.a === s.id || r.b === s.id));
+  const tg = twinGroups();
+  const twins = [...tg.groups.filter(g => g.type === '' || g.type === 'some').flatMap(g => g.ms), ...tg.alone.filter(s => !S.relations.some(r => r.a === s.id || r.b === s.id))];
   if (twins.length) out.push({ lv: 'info', t: `쌍둥이 학생 ${twins.map(s => s.name).join(', ')} — 아래 ‘쌍둥이’ 칸에서 학부모 의견에 따라 다른 반 / 같은 반을 눌러 정해 주세요` });
   return out;
 }
@@ -2284,17 +2327,20 @@ function renderBoard() {
   }).join('');
   const ws = warnings();
   const left = S.students.filter(s => !hasRanks(s)).length, tagged = S.students.filter(s => s.tags.length || s.memo).length;
-  const tw = twinPairs();
+  const tw = twinGroups(), sm = stuMap();
   const twAt = s => `${s.oldClass}반 ${s.oldNo}번${validClass(s) ? ` → <b>${className(s.newClass)}반</b>` : ''}`;
-  const twBtns = (a, b, type, none) => `<div class="seg">${[['apart', '다른 반'], ['together', '같은 반'], ...(none ? [['', '정하지 않음']] : [])].map(([v, l]) => `<button class="${b && type === v ? 'on' : ''}" data-act="twin" data-a="${a.id}"${b ? ` data-b="${b.id}"` : ''} data-type="${v}">${l}</button>`).join('')}</div>`;
-  const twRow = ({ a, b, r }) => {
-    const type = r ? r.type : '', placed = validClass(a) && validClass(b);
-    const ok = !r || !placed ? '' : (r.type === 'apart') === (a.newClass !== b.newClass) ? '<span class="badge b-ok">지킴</span>' : '<span class="badge b-warn">안 지켜짐</span>';
-    return `<div class="twin"><span class="who"><b>${esc(a.name)}</b> ${twAt(a)} · <b>${esc(b.name)}</b> ${twAt(b)}</span>${twBtns(a, b, type, true)}${ok}</div>`;
+  // attr: 누른 단추가 정할 학생(data-ids · 묶음, data-a · 짝을 고르는 학생), on: 지금 정해진 관계(없으면 null), many: 셋 이상
+  const twBtns = (attr, on, many) => `<div class="seg">${[['apart', `${many ? '모두 ' : ''}다른 반`], ['together', `${many ? '모두 ' : ''}같은 반`], ...(on != null ? [['', '정하지 않음']] : [])].map(([v, l]) => `<button class="${on === v ? 'on' : ''}" data-act="twin" ${attr} data-type="${v}">${l}</button>`).join('')}</div>`;
+  const twRow = ({ ms, rels, type }) => {
+    const placed = ms.every(validClass), kept = r => (r.type === 'apart') === (sm.get(r.a).newClass !== sm.get(r.b).newClass);
+    const ok = type === 'some' ? `<span class="badge b-warn">일부만 정함</span>` : !rels.length || !placed ? '' : rels.every(kept) ? '<span class="badge b-ok">지킴</span>' : '<span class="badge b-warn">안 지켜짐</span>';
+    return `<div class="twin"><span class="who">${ms.length > 2 ? `<span class="badge t-twin">${multiName(ms.length)}</span> ` : ''}${ms.map(s => `<b>${esc(s.name)}</b> ${twAt(s)}`).join(' · ')}</span>${twBtns(`data-ids="${ms.map(s => s.id).join(',')}"`, type, ms.length > 2)}${ok}</div>`;
   };
+  const twSizes = [...new Set(tw.groups.map(g => g.ms.length))].sort((a, b) => a - b);
+  const twTitle = twSizes.map(n => { const k = tw.groups.filter(g => g.ms.length === n).length; return n === 2 ? `쌍둥이 ${k}쌍` : `${multiName(n)}${k > 1 ? ` ${k}가족` : ''}`; }).join(' · ') || '쌍둥이';
   const sur = s => s.name.trim().charAt(0);
   const twAlone = s => `<div class="twin"><span class="who"><b>${esc(s.name)}</b> ${twAt(s)} · 짝 <select data-twin-pick="${s.id}"><option value="">고르기</option>${[...S.students].filter(o => o !== s)
-    .sort((x, y) => (sur(y) === sur(s)) - (sur(x) === sur(s)) || x.oldClass - y.oldClass || byNo(x, y)).map(o => `<option value="${o.id}">${esc(o.name)} (${o.oldClass}반 ${o.oldNo}번)</option>`).join('')}</select></span>${twBtns(s, null, '', false)}</div>`;
+    .sort((x, y) => (sur(y) === sur(s)) - (sur(x) === sur(s)) || x.oldClass - y.oldClass || byNo(x, y)).map(o => `<option value="${o.id}">${esc(o.name)} (${o.oldClass}반 ${o.oldNo}번)</option>`).join('')}</select></span>${twBtns(`data-a="${s.id}"`, null, false)}</div>`;
   el.innerHTML = `
   <div class="panel">
     <div class="toolbar">
@@ -2328,9 +2374,9 @@ function renderBoard() {
     ${S.lastMsg ? `<div class="lastmsg">${esc(S.lastMsg)}</div>` : ''}
   </div>
   ${ws.length ? `<div class="panel"><h3>확인할 점</h3><div class="warns">${ws.map(w => `<div class="notice ${w.lv === 'err' ? 'err' : w.lv === 'info' ? 'info' : ''}">${esc(w.t)}${w.act ? ` <button data-act="${w.act}">관계 설정</button>` : ''}</div>`).join('')}</div></div>` : ''}
-  ${tw.pairs.length || tw.alone.length ? `<div class="panel"><div class="bal-h"><h3>쌍둥이 ${tw.pairs.length}쌍${tw.alone.length ? ` · 짝을 못 찾은 학생 ${tw.alone.length}명` : ''}</h3>${helpBtn('twin')}</div>
-    <div class="twins">${tw.pairs.map(twRow).join('')}${tw.alone.map(twAlone).join('')}</div>
-    <p class="hint help-box" data-help="twin"${helpOpen.has('twin') ? '' : ' hidden'}>쌍둥이로 표시한 학생을 짝지어 보여 줍니다(메모에 적힌 이름이나 같은 성으로 짝을 찾음). 학부모 의견대로 다른 반 / 같은 반을 누르면 ‘학생 관계’로 정해지고, 지금 배치가 어긋나면 한 학생을 같은 성별 · 비슷한 학생과 맞바꿔 바로 맞춥니다. 배치하기 · 다시 배치하기도 이 관계를 지킵니다.</p></div>` : ''}
+  ${tw.groups.length || tw.alone.length ? `<div class="panel"><div class="bal-h"><h3>${twTitle}${tw.alone.length ? ` · 짝을 못 찾은 학생 ${tw.alone.length}명` : ''}</h3>${helpBtn('twin')}</div>
+    <div class="twins">${tw.groups.map(twRow).join('')}${tw.alone.map(twAlone).join('')}</div>
+    <p class="hint help-box" data-help="twin"${helpOpen.has('twin') ? '' : ' hidden'}>쌍둥이로 표시한 학생을 짝지어 보여 줍니다(메모에 적힌 이름이나 같은 성으로 짝을 찾음 · 성이 같은 학생이 셋이면 세쌍둥이로 묶음). 학부모 의견대로 다른 반 / 같은 반을 누르면 ‘학생 관계’로 정해지고, 지금 배치가 어긋나면 한 학생을 같은 성별 · 비슷한 학생과 맞바꿔 바로 맞춥니다. 세쌍둥이는 ‘모두 다른 반’ / ‘모두 같은 반’을 누르면 세 학생 사이 관계가 한꺼번에 정해집니다. 짝을 못 찾은 학생에게 짝을 고르면, 그 짝이 이미 쌍둥이 묶음에 있을 때 그 묶음 모두와 함께 정해집니다. 배치하기 · 다시 배치하기도 이 관계를 지킵니다.</p></div>` : ''}
   ${assigned ? `<div class="panel"><div class="bal-h"><h3>반별 균형${one == null ? '' : ` — ${one}반 학생 ${view.length}명`}</h3>${helpBtn('baltable')}
     ${olds.length > 1 ? `<span class="hint" style="margin:0">현재 반별로 보기</span><div class="seg">${[['', '전체'], ...olds.map(o => [o, o + '반'])].map(([o, l]) => `<button class="${String(one ?? '') === String(o) ? 'on' : ''}" data-act="board-old" data-old="${o}">${l}</button>`).join('')}</div>` : ''}</div>
     <div class="scroll"><table class="t balance"><thead><tr><th>반</th><th>남</th><th>여</th><th>계</th>${anySped ? `<th title="${seatNote()}">정원<br>(${seatHead})</th>` : ''}<th>합산<br>점수</th><th>성적<br>순위(남)</th><th>성적<br>순위(여)</th><th>곤란<br>순위(남)</th><th>곤란<br>순위(여)</th>${BAL_TAGS.map(t => `<th>${TAG[t].label.replace(' 곤란', '')}</th>`).join('')}<th class="l">${one == null ? '이전반에서 온 학생' : `${one}반 학생 (성적·곤란 순위)`}</th></tr></thead>
@@ -2633,8 +2679,13 @@ document.addEventListener('click', e => {
       return;
     }
     case 'twin': {
-      const pick = $(`[data-twin-pick="${b.dataset.a}"]`);
-      setTwin(b.dataset.a, b.dataset.b || (pick && pick.value) || '', b.dataset.type);
+      let ids = b.dataset.ids ? b.dataset.ids.split(',') : null;
+      if (!ids) { // 짝을 못 찾은 학생: 고른 짝이 이미 묶음에 있으면 그 묶음 모두와 함께(세쌍둥이의 셋째처럼)
+        const pick = $(`[data-twin-pick="${b.dataset.a}"]`), o = pick ? pick.value : '';
+        const g = o && twinGroups().groups.find(x => x.ms.some(s => s.id === o));
+        ids = [b.dataset.a, ...(g ? g.ms.map(s => s.id) : [o])];
+      }
+      setTwin(ids, b.dataset.type);
       return;
     }
     case 'add-rel': {
