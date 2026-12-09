@@ -36,6 +36,7 @@ for (const sizes of [Array(7).fill([13, 12]), [[13, 12], [12, 13], [14, 11], [13
   assert(app.S.students.every(s => s.newClass === s.snakeClass), '자동으로 옮긴 학생이 없어야 한다');
   const n = Array.from({ length: 7 }, (_, c) => app.S.students.filter(s => s.newClass === c).length);
   console.log('시작 반', got.join(' '), '| 반별 인원', n.join(' '));
+  assert(Math.max(...n) - Math.min(...n) <= 1, `반별 인원 ${n.join(' ')}`); // 예전에는 26 25 25 26 25 23 26
 }
 
 // 2) 번호순은 순위를 매겨도 그대로, 성적순은 순위를 따른다. 고정한 학생은 그대로
@@ -50,6 +51,25 @@ assert.strictEqual(at('3여11'), '라'); // 3반 1위는 맨 끝 번호 여학�
 assert.strictEqual(at('3남14'), '다'); // 3반 남학생 가운데 1위 (반 전체 12위)
 assert.strictEqual(pin.newClass, 6);
 assert.deepStrictEqual([app.genderRanks()['3여11'], app.genderRanks()['3남14']], [1, 1]);
+
+// 1-2) 한 바퀴를 못 채우고 남는 학생은 그 성별 정원이 적은 반(같으면 전체가 적은 반)으로 가서 몇 반에 몰리지 않는다.
+// 현재 반 수와 진급 반 수가 달라도, 반마다 남녀 인원이 달라도 반별 인원 · 남녀 수 차이가 1명까지
+const spread = a => Math.max(...a) - Math.min(...a);
+const countBy = (N, f) => Array.from({ length: N }, (_, c) => app.S.students.filter(s => s.newClass === c && f(s)).length);
+let seed = 1;
+const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+for (let M = 3; M <= 8; M++) for (const N of [M - 1, M, M + 1]) for (let t = 0; t < 40; t++) {
+  const sizes = Array.from({ length: M }, () => [10 + rnd(6), 10 + rnd(6)]);
+  load(make(sizes), { settings: { numClasses: N } });
+  app.runPlace();
+  const all = countBy(N, () => true), boys = countBy(N, s => s.gender === '남'), girls = countBy(N, s => s.gender === '여');
+  assert([all, boys, girls].every(a => spread(a) <= 1), `${M}반 → ${N}반 ${JSON.stringify(sizes)}: ${all} / 남 ${boys} / 여 ${girls}`);
+  for (let c = 1; c <= M; c++) assert.strictEqual(app.S.students.find(s => s.id === `${c}남1`).newClass, (c - 1) % N); // 시작 반은 그대로
+  assert.deepStrictEqual(app.warnings().filter(w => /인원|학생 수/.test(w.t)), []);
+}
+load(make(Array(4).fill([13, 12])), { settings: { numClasses: 5 } }); // 예전에는 19 19 21 21 20
+app.runPlace();
+assert.deepStrictEqual(countBy(5, () => true), [20, 20, 20, 20, 20]);
 
 // 3) 누르는 순서대로 순위: 지우면 그 순위가 비고, 다음에 누른 학생이 그 자리에 들어간다
 load(make([[14, 12]]));
@@ -119,10 +139,20 @@ for (const id of ['1남1', '2남4']) app.S.students.find(s => s.id === id).tags 
 assert.deepStrictEqual(boySeats(), [8, 6, 6, 6]); // 옮기기 전: 가반만 2명 많음
 app.runPlace();
 assert.deepStrictEqual(['1남1', '2남4'].map(at), ['가', '가']);
-assert.deepStrictEqual(boySeats(), [6, 6, 7, 7]);
+assert(spread(boySeats()) <= 1, `남학생 정원 ${boySeats()}`); // 예전 규칙으로는 가반 8
 assert.deepStrictEqual(app.warnings().filter(w => /인원|학생 수/.test(w.t)), []);
-assert(app.S.students.every((s, i) => s.gender === '남' || s.newClass === plain[i]), '여학생은 그대로');
-assert.deepStrictEqual(app.S.students.filter(s => s.gender === '남' && s.oldClass === 4).map(s => s.newClass), plain.slice(36, 42)); // 빚을 다 갚은 뒤의 반은 그대로
+assert(spread([0, 1, 2, 3].map(c => app.seats(app.S.students.filter(s => s.newClass === c)))) <= 1);
+// 여학생은 한 바퀴를 다 채운 차례(반마다 1 ~ 4번째)는 그대로이고, 남는 2명만 전체 정원이 적은 반으로 간다
+assert(app.S.students.every((s, i) => s.gender === '남' || +s.id.slice(2) > 4 || s.newClass === plain[i]), '여학생 첫 바퀴는 그대로');
+// 정원 고르게: 특수학생이 있어도 반별 정원 차이가 2명을 넘지 않는다 (마지막 현재 반의 끝 차례에 있으면 건너뛸 차례가 없어 2명일 수 있다)
+for (let t = 0; t < 200; t++) {
+  const sizes = Array.from({ length: 5 }, () => [10 + rnd(6), 10 + rnd(6)]);
+  const sped = Array.from({ length: 1 + rnd(2) }, () => `${1 + rnd(5)}${rnd(2) ? '남' : '여'}${1 + rnd(10)}`);
+  load(make(sizes).map(s => ({ ...s, tags: sped.includes(s.id) ? ['특수학급'] : [] })), { settings: { numClasses: 5 } });
+  app.runPlace();
+  const seatsBy = f => Array.from({ length: 5 }, (_, c) => app.seats(app.S.students.filter(s => s.newClass === c && f(s))));
+  assert([() => true, s => s.gender === '남', s => s.gender === '여'].every(f => spread(seatsBy(f)) <= 2), `${JSON.stringify(sizes)} 특수 ${sped}: ${seatsBy(() => true)}`);
+}
 
 // 전출예정 학생은 진급반에서 40번부터 (남는 학생이 40명을 넘으면 그 다음 번호부터)
 load(make([[3, 3]]), { settings: { numClasses: 1 } });

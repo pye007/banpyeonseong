@@ -1236,15 +1236,32 @@ function placedClass(cls, g, k) {
   return (startClass(cls, g) + (Math.floor(k / N) % 2 === 0 ? pos : N - 1 - pos)) % N;
 }
 // 한 반·한 성별의 학생을 차례대로 놓는다. 특수학생은 2명으로 세므로, 그 반은 같은 성별의 다음 차례를
-// (다음 현재 반의 차례여도) 한 번 건너뛴다. 그래서 반마다 남학생·여학생 정원이 고르게 들어간다
-function placeGroup(cls, g, owe) {
+// (다음 현재 반의 차례여도) 한 번 건너뛴다. 그래서 반마다 남학생·여학생 정원이 고르게 들어간다.
+// 한 바퀴를 다 채우지 못하고 남는 학생(마지막 바퀴)은 그 바퀴의 남은 차례 가운데 지금까지 그 성별 정원이
+// 적은 반, 같으면 전체 정원이 적은 반에 들어간다(그 반들 사이의 차례는 ㄹ자 그대로). 남는 학생을 규칙대로만
+// 놓으면 여러 현재 반의 남는 학생이 같은 반에 겹쳐 몇 반에 인원이 몰린다.
+// cnt 는 지금까지 놓은 정원(성별마다 · all), place(s, c) 는 학생을 놓고 cnt 에 센다
+function placeGroup(cls, g, owe, cnt, place) {
+  const N = S.settings.numClasses, list = placeOrder(cls, g);
   let k = 0;
-  return placeOrder(cls, g).map(s => {
-    let c;
-    while (owe[c = placedClass(cls, g, k++)]) owe[c]--;
+  const put = (s, c) => {
     if (s.tags.includes(SPED)) owe[c] = (owe[c] || 0) + 1;
-    return [s, c];
-  });
+    place(s, c);
+  };
+  for (let i = 0; i < list.length;) {
+    while (owe[placedClass(cls, g, k)]) owe[placedClass(cls, g, k++)]--;
+    const left = list.length - i, slots = N - k % N;
+    if (left < slots) {
+      const turn = Array.from({ length: slots }, (_, j) => placedClass(cls, g, k + j));
+      const pick = turn.map((c, j) => ({ c, j }))
+        .sort((a, b) => cnt[g][a.c] - cnt[g][b.c] || cnt.all[a.c] - cnt.all[b.c] || a.j - b.j)
+        .slice(0, left).sort((a, b) => a.j - b.j).map(p => p.c);
+      for (const c of turn) if (!pick.includes(c) && owe[c]) owe[c]--; // 이번 차례를 건너뛴 반은 빚을 갚은 셈
+      pick.forEach((c, j) => put(list[i + j], c));
+      break;
+    }
+    put(list[i++], placedClass(cls, g, k++));
+  }
 }
 // 규칙대로만 놓는다. 순위·특이사항으로 학생을 옮기는 일은 교사가 한다
 function runPlace() {
@@ -1254,11 +1271,23 @@ function runPlace() {
   if (moved && !confirm(`처음 배치에서 옮겼거나 결과 명단에서 반을 받아온 학생 ${moved}명이 있습니다.\n다시 배치하면 📌고정한 학생만 빼고 모두 규칙대로 다시 놓입니다. 계속할까요?`)) return;
   pushHistory('반 배치');
   const owe = Object.fromEntries(GENDERS.map(g => [g, {}]));
-  for (const cls of oldClasses()) for (const g of GENDERS) for (const [s, c] of placeGroup(cls, g, owe[g])) {
+  const N = S.settings.numClasses, zero = () => Array(N).fill(0);
+  const cnt = Object.fromEntries([...GENDERS, 'all'].map(g => [g, zero()]));
+  const count = s => {
+    if (s.newClass == null || s.newClass >= N) return;
+    const n = s.tags.includes(SPED) ? 2 : 1;
+    cnt[s.gender][s.newClass] += n; cnt.all[s.newClass] += n;
+  };
+  const pinned = s => s.locked && s.newClass != null && s.newClass < N;
+  S.students.filter(pinned).forEach(count); // 📌고정한 학생은 처음부터 그 반에 센다
+  const place = (s, c) => {
+    const fixed = pinned(s);
     s.snakeClass = c;
     if (!s.locked || s.newClass == null) s.newClass = s.snakeClass;
-  }
-  S.lastMsg = `배치 완료 (${S.settings.placeBy === 'learn' ? '성적순' : '번호순'}). 현재 반마다 시작 반을 한 칸씩 밀었습니다.${S.students.some(s => s.tags.includes(SPED)) ? ' 특수학생은 2명으로 세어, 그 학생이 들어간 반은 같은 성별의 다음 차례를 한 번 건너뛰었습니다(남녀 정원을 고르게).' : ''} 순위 때문에 자동으로 옮긴 학생은 없습니다.`;
+    if (!fixed) count(s);
+  };
+  for (const cls of oldClasses()) for (const g of GENDERS) placeGroup(cls, g, owe[g], cnt, place);
+  S.lastMsg = `배치 완료 (${S.settings.placeBy === 'learn' ? '성적순' : '번호순'}). 현재 반마다 시작 반을 한 칸씩 밀었습니다. 한 바퀴를 못 채우고 남는 학생은 그 성별 정원이 적은 반부터 넣어 반 인원을 고르게 했습니다.${S.students.some(s => s.tags.includes(SPED)) ? ' 특수학생은 2명으로 세어, 그 학생이 들어간 반은 같은 성별의 다음 차례를 한 번 건너뛰었습니다(남녀 정원을 고르게).' : ''} 순위 때문에 자동으로 옮긴 학생은 없습니다.`;
   toast('배치를 마쳤습니다');
   commit();
 }
@@ -1669,7 +1698,7 @@ function renderBoard() {
           <label>학생 순서<select data-set="placeBy">${sel([['number', '번호순'], ['learn', '성적순']], set.placeBy)}</select></label>
           <button class="primary" data-act="place">${assigned ? '다시 배치하기' : '배치하기'}</button>
         </div>
-        <div class="hint" style="margin:0">위는 현재 반마다 남·여 첫 번째 학생이 가는 반입니다. 다음 학생부터 한 반씩 옮겨 가고, ${N}개 반을 다 돌면 거꾸로 돌아옵니다(ㄹ자).</div>
+        <div class="hint" style="margin:0">위는 현재 반마다 남·여 첫 번째 학생이 가는 반입니다. 다음 학생부터 한 반씩 옮겨 가고, ${N}개 반을 다 돌면 거꾸로 돌아옵니다(ㄹ자). 한 바퀴를 못 채우고 남는 학생은 그 바퀴의 남은 반 가운데 그 성별 정원이 적은 반(같으면 전체 정원이 적은 반)에 들어가 반 인원이 고르게 됩니다.</div>
       </div>
       <div class="step"><b>② 순위·특이사항</b>
         <div class="hint" style="margin:0">성적 순위, 생활지도곤란도 순위, 쌍둥이 같은 특이사항을 넣으면 아래 학생 카드에 보입니다. 보여 주기만 하고 자동으로 옮기지 않습니다.</div>
