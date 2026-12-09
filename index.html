@@ -293,6 +293,13 @@ table.dt td.db { font-weight: 700; }
   .a4 { box-shadow: none; margin: 0; padding: 0; width: auto; min-height: 0; page-break-after: always; }
   @page { size: A4; margin: 15mm 20mm; }
 }
+.bal-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.bal-h h3 { margin: 0 auto 0 0; }
+.bal-h .seg { margin: 0; flex-wrap: wrap; }
+.bal-h .seg button { padding: 5px 12px; }
+.balance .nm { color: var(--m-ink); }
+.balance .nf { color: var(--f-ink); }
+.b-auto { background: #eef1f5; color: var(--muted); }
 
 </style>
 </head>
@@ -312,6 +319,7 @@ table.dt td.db { font-weight: 700; }
     <button data-tab="save"><span class="n">4</span>서식 저장</button>
   </nav>
   <div class="top-right">
+    <button data-act="snaps" title="지금 작업 상태를 남겨 두거나, 앞에 남긴 상태로 돌아갑니다">🕘 순간 저장</button>
     <div class="dd">
       <button class="primary" data-act="toggle-save-menu">💾 저장 ▾</button>
       <div class="dd-menu" id="save-menu" hidden>
@@ -664,7 +672,7 @@ function defaultState() {
   };
 }
 let S = defaultState();
-const UI = { tab: 'roster', rankClass: null, boardSort: 'name', preview: 'f1', history: [] };
+const UI = { tab: 'roster', rankClass: null, boardOld: null, boardSort: 'name', preview: 'f1', history: [] };
 
 function className(i) { return i == null ? '' : (CLASS_NAMES[i] || String(i + 1)); }
 function classList() { return Array.from({ length: S.settings.numClasses }, (_, i) => i); }
@@ -1006,6 +1014,7 @@ async function importFiles(fileList) {
   if (mine && !incomingCls.includes(mine)) notes.push(`기본 설정의 현재 반은 ${mine}반인데, 파일에 적힌 대로 ${incomingCls.join(', ')}반으로 올렸습니다`);
   const filed = new Set(incoming.filter(s => s.newClass != null)); // 파일에 진급반이 적힌 학생
   const exist = incomingCls.filter(c => S.students.some(s => s.oldClass === c));
+  snapshot('명단 올리기 전', true);
   if (exist.length) {
     const ok = confirm(`${exist.join(', ')}반 자료가 이미 있습니다.\n새로 올린 자료로 바꿀까요? 같은 학생의 배치·고정·관계는 그대로 둡니다.\n(취소를 누르면 이 반들은 건너뜁니다)`);
     if (ok) {
@@ -1193,7 +1202,8 @@ function makeSample() {
   return { students, twins: [t1.id, t2.id] };
 }
 function loadSample() {
-  if (S.students.length && !confirm('지금 올린 명단을 지우고 예시 자료를 불러올까요?')) return;
+  if (S.students.length && !confirm('지금 올린 명단을 지우고 예시 자료를 불러올까요?\n(지금 상태는 ‘순간 저장’에 남겨 둡니다)')) return;
+  snapshot('예시 자료 불러오기 전', true);
   const keep = S.settings;
   S = defaultState();
   S.settings = Object.assign(S.settings, { curYear: keep.curYear, newYear: keep.newYear, curGrade: 4, newGrade: 5, numClasses: 4 });
@@ -1220,6 +1230,81 @@ function undo() {
   S.lastMsg = h.msg;
   toast(`되돌렸습니다: ${h.label}`);
   commit();
+}
+
+// ================= 순간 저장 =================
+// 작업 상태를 통째로 이 컴퓨터의 브라우저에 여러 개 남겨 두고, 그때로 돌아간다.
+// 직접 남긴 것은 20개, 큰 작업 앞에서 저절로 남긴 것은 최근 10개까지 둔다
+const SNAP_KEY = STORE_KEY + '-snaps', SNAP_MINE = 20, SNAP_AUTO = 10;
+function snaps() {
+  try { const l = JSON.parse(localStorage.getItem(SNAP_KEY) || '[]'); return Array.isArray(l) ? l : []; } catch (e) { return []; }
+}
+// 저장 공간이 모자라면 저절로 남긴 것부터 오래된 차례로 지운다
+function putSnaps(list) {
+  for (;;) {
+    try { localStorage.setItem(SNAP_KEY, JSON.stringify(list)); return true; } catch (e) {
+      const i = list.map(x => x.auto).lastIndexOf(true);
+      if (i < 0) return false;
+      list.splice(i, 1);
+    }
+  }
+}
+function snapshot(label, auto) {
+  if (!S.students.length) return false;
+  const state = JSON.stringify(S);
+  let list = snaps();
+  if (auto && list[0] && list[0].state === state) return true; // 바로 앞에 남긴 것과 같으면 또 남기지 않는다
+  list.unshift({ id: uid(), at: new Date().toISOString(), label: label || '', auto: !!auto, state });
+  const mine = list.filter(x => !x.auto).slice(0, SNAP_MINE), autos = list.filter(x => x.auto).slice(0, SNAP_AUTO);
+  list = list.filter(x => mine.includes(x) || autos.includes(x));
+  if (putSnaps(list)) return true;
+  toast('브라우저 저장 공간이 모자라 순간 저장을 남기지 못했습니다. 오래된 순간 저장을 지우거나 ‘작업 파일 저장’을 쓰세요', true);
+  return false;
+}
+function snapWhen(iso) {
+  const d = new Date(iso), hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return d.toDateString() === new Date().toDateString() ? `오늘 ${hm}` : `${d.getMonth() + 1}월 ${d.getDate()}일 ${hm}`;
+}
+function snapInfo(st) {
+  const list = st.students || [];
+  const placed = list.filter(s => s.newClass != null).length, moved = list.filter(s => s.snakeClass != null && s.newClass !== s.snakeClass).length;
+  const ranked = list.filter(s => s.learnRank != null && s.diffRank != null).length;
+  return `학생 ${list.length}명 · ${placed ? `${(st.settings || {}).numClasses}개 반에 배치${moved ? ` (옮긴 학생 ${moved}명)` : ''}` : '배치 전'} · 순위 넣은 학생 ${ranked}명${(st.relations || []).length ? ` · 관계 ${st.relations.length}개` : ''}`;
+}
+// 돌아가기 전 지금 상태도 저절로 남기므로, 앞의 상태를 열어 보고 다시 돌아올 수 있다
+function loadSnap(id) {
+  const x = snaps().find(y => y.id === id);
+  if (!x) return toast('그 순간 저장을 찾지 못했습니다', true);
+  if (!confirm(`${snapWhen(x.at)}${x.label ? ` ‘${x.label}’` : ''} 상태로 돌아갈까요?\n지금 상태는 ‘돌아가기 전 상태’로 순간 저장에 남겨 둡니다.`)) return;
+  snapshot('돌아가기 전 상태', true);
+  const note = rankNote(adoptState(JSON.parse(x.state)));
+  UI.history = [];
+  if (!oldClasses().includes(UI.rankClass)) UI.rankClass = oldClasses()[0];
+  S.lastMsg = `${snapWhen(x.at)}${x.label ? ` ‘${x.label}’` : ''} 상태로 돌아왔습니다. 돌아오기 전 상태는 ‘순간 저장’에 있습니다.`;
+  $('#modal-root').innerHTML = '';
+  toast(`${snapWhen(x.at)} 상태로 돌아왔습니다 (${S.students.length}명)` + (note ? '\n' + note : ''));
+  commit();
+}
+function snapRows() {
+  const list = snaps();
+  if (!list.length) return '<p class="hint">아직 남긴 순간 저장이 없습니다.</p>';
+  return `<table class="t"><thead><tr><th class="l">남긴 때</th><th class="l">메모</th><th class="l">그때 상태</th><th></th></tr></thead><tbody>${list.map(x => {
+    let st = {};
+    try { st = JSON.parse(x.state); } catch (e) { /* 깨진 것 */ }
+    return `<tr><td class="l" style="white-space:nowrap">${snapWhen(x.at)}</td><td class="l" style="min-width:7em">${x.auto ? '<span class="badge b-auto">저절로</span> ' : ''}${esc(x.label)}</td><td class="l" style="font-size:12px">${snapInfo(st)}</td>
+      <td style="white-space:nowrap"><button data-act="snap-load" data-id="${x.id}">이때로 돌아가기</button> <button class="ghost danger" data-act="snap-del" data-id="${x.id}" title="이 순간 저장 지우기" aria-label="지우기">✕</button></td></tr>`;
+  }).join('')}</tbody></table>`;
+}
+function openSnaps() {
+  openModal('순간 저장 — 앞의 작업 상태로 돌아가기', `
+    <p class="hint" style="margin-top:0">지금 작업 상태(명단 · 순위 · 특이사항 · 관계 · 반 배치)를 사진 찍듯 남겨 두고, 나중에 그때로 돌아갈 수 있습니다. 돌아갈 때 지금 상태도 저절로 남으니, 앞의 상태를 열어 보고 다시 돌아와도 됩니다.
+    배치하기 · 다시 배치하기 · 명단 다시 올리기 · 모두 지우기처럼 큰 작업 앞에서는 저절로 남깁니다(최근 ${SNAP_AUTO}개). 직접 남긴 것은 ${SNAP_MINE}개까지 둡니다.</p>
+    <div class="btn-row" style="margin-bottom:14px">
+      <input id="snap-label" placeholder="메모 (예: 1차 배치 뒤 조정 끝)" maxlength="40" style="flex:1">
+      <button class="primary" data-act="snap-save" ${S.students.length ? '' : 'disabled'}>📸 지금 상태 남기기</button>
+    </div>
+    <div id="snap-list">${snapRows()}</div>
+    <p class="hint">순간 저장은 이 컴퓨터의 이 브라우저에만 있습니다. 다른 컴퓨터로 옮기려면 ‘작업 파일 저장’을 쓰세요. 이 컴퓨터를 다른 사람과 함께 쓰면, 일을 마친 뒤 <button class="ghost danger" data-act="snap-clear">순간 저장 모두 지우기</button></p>`);
 }
 
 function checkReady() {
@@ -1381,6 +1466,7 @@ function runPlace(all) {
     const moved = S.students.filter(isMoved).length;
     if (moved && !confirm(`처음 배치에서 옮겼거나 결과 명단에서 반을 받아온 학생 ${moved}명도 규칙대로 다시 놓습니다(📌고정한 학생은 그대로). 계속할까요?`)) return;
   }
+  if (S.students.some(s => s.newClass != null)) snapshot(all ? '옮긴 학생도 다시 배치하기 전' : '다시 배치하기 전', true);
   pushHistory(all ? '옮긴 학생도 다시 배치' : '반 배치');
   const kept = new Map(S.students.filter(keep).map(s => [s.id, s.newClass]));
   const owe = Object.fromEntries(GENDERS.map(g => [g, {}]));
@@ -1413,6 +1499,87 @@ function runPlace(all) {
     + (evened.length ? ` 반 인원을 맞추려고 ${evened.length}명을 옮겼습니다: ${names(evened.map(([s, a, b]) => `${s.name} ${className(a)}→${className(b)}`)).replace('쌍', '명')}.` : '')
     + ' 순위 때문에 자동으로 옮긴 학생은 없습니다.';
   toast('배치를 마쳤습니다');
+  commit();
+}
+
+// ================= 균형 맞추기 =================
+// 같은 현재 반 · 같은 성별(특수학생은 특수학생끼리) 두 학생의 진급반을 맞바꿔, 반마다 남녀별 성적 · 생활지도곤란도 평균 순위와
+// 생활지도 · 학습부진 학생 수를 고르게 한다. 반 인원 · 남녀 수 · 현재 반별 인원 · 특수학생 정원은 바뀌지 않는다.
+// 교사가 정한 학생(📌고정 · 직접 옮김 · 받아온 반)과 순위가 빈 학생은 옮기지 않고, 한 학생은 한 번만 맞바꾼다(‘A ↔ B’로 보이게).
+// 맞바꾼 학생은 ‘옮긴 학생’으로 남아 다시 배치해도 그대로다. 덜 옮기려고, 평균 순위 차이가 BAL_GAP위 · 학생 수 차이가 1명 안이 되면 멈춘다
+const BAL_GAP = 1.5, BAL_TAGS_EVEN = ['생활지도', '학습부진'];
+function balanceSums() {
+  const cl = classList(), st = S.students.filter(validClass);
+  const ser = GENDERS.flatMap(g => RANKS.map(r => ({ g, k: r.key, label: `${r.key === 'learnRank' ? '성적' : '곤란'}(${g})`, sum: cl.map(() => 0), n: cl.map(() => 0) })));
+  for (const s of st) for (const x of ser) if (s.gender === x.g && s[x.k] != null) { x.sum[s.newClass] += s[x.k]; x.n[s.newClass]++; }
+  const tags = BAL_TAGS_EVEN.map(t => ({ t, n: cl.map(c => st.filter(s => s.newClass === c && s.tags.includes(t)).length) }));
+  return { ser, tags };
+}
+const balAvgs = x => x.sum.map((v, c) => (x.n[c] ? v / x.n[c] : null)).filter(v => v != null);
+const gapOf = a => (a.length ? Math.max(...a) - Math.min(...a) : 0);
+const spreadSq = a => { if (!a.length) return 0; const m = a.reduce((x, y) => x + y, 0) / a.length; return a.reduce((x, y) => x + (y - m) ** 2, 0) / a.length; };
+// 반별 평균 순위가 고르지 않은 정도. 특이사항 학생 수 1명 차이는 평균 순위 1.4위 차이쯤으로 친다
+const balanceCost = b => b.ser.reduce((v, x) => v + spreadSq(balAvgs(x)), 0) + 2 * b.tags.reduce((v, x) => v + spreadSq(x.n), 0);
+const isBalanced = b => b.ser.every(x => gapOf(balAvgs(x)) <= BAL_GAP) && b.tags.every(x => gapOf(x.n) <= 1);
+function balanceClasses() {
+  const b = balanceSums(), pairs = [];
+  const was = { ser: b.ser.map(x => gapOf(balAvgs(x))), tags: b.tags.map(x => gapOf(x.n)) };
+  const free = S.students.filter(s => validClass(s) && !s.locked && !isMoved(s) && hasRanks(s));
+  const kin = (a, o) => a.oldClass === o.oldClass && a.gender === o.gender && a.tags.includes(SPED) === o.tags.includes(SPED) && a.newClass !== o.newClass;
+  // a 와 o 를 맞바꾼 셈을 더하거나(1) 되돌린다(−1)
+  const shift = (a, o, sign) => {
+    for (const x of b.ser) if (x.g === a.gender) { const d = sign * (o[x.k] - a[x.k]); x.sum[a.newClass] += d; x.sum[o.newClass] -= d; }
+    for (const x of b.tags) { const d = sign * (o.tags.includes(x.t) - a.tags.includes(x.t)); x.n[a.newClass] += d; x.n[o.newClass] -= d; }
+  };
+  let cur = balanceCost(b);
+  const used = new Set();
+  while (!isBalanced(b)) {
+    let best = null;
+    for (let i = 0; i < free.length; i++) {
+      const a = free[i];
+      if (used.has(a)) continue;
+      for (let j = i + 1; j < free.length; j++) {
+        const o = free[j];
+        if (used.has(o) || !kin(a, o)) continue;
+        shift(a, o, 1);
+        const c = balanceCost(b);
+        shift(a, o, -1);
+        if (c < cur - 1e-9 && (!best || c < best.c) && !breaksRelation(a, o.newClass) && !breaksRelation(o, a.newClass)) best = { a, o, c };
+      }
+    }
+    if (!best) break;
+    const { a, o } = best;
+    shift(a, o, 1);
+    [a.newClass, o.newClass] = [o.newClass, a.newClass];
+    used.add(a); used.add(o);
+    pairs.push([a, o]);
+    cur = best.c;
+  }
+  return {
+    pairs, done: isBalanced(b),
+    ser: b.ser.map((x, i) => ({ label: x.label, before: was.ser[i], after: gapOf(balAvgs(x)) })),
+    tags: b.tags.map((x, i) => ({ label: x.t, before: was.tags[i], after: gapOf(x.n) })),
+  };
+}
+function runBalance() {
+  if (!S.students.some(validClass)) return toast('먼저 배치해 주세요', true);
+  if (isBalanced(balanceSums())) return toast(`이미 고르게 되어 있습니다 (반별 평균 순위 차이 ${BAL_GAP}위 안, 생활지도 · 학습부진 학생 수 차이 1명 안)`);
+  snapshot('균형 맞추기 전', true);
+  pushHistory('균형 맞추기');
+  const { pairs, done, ser, tags } = balanceClasses();
+  if (!pairs.length) {
+    UI.history.pop();
+    return toast('더 고르게 맞바꿀 학생이 없습니다. 📌고정 · 직접 옮긴 학생과 순위가 빈 학생은 옮기지 않습니다', true);
+  }
+  const f = v => String(Math.round(v * 10) / 10);
+  const shown = pairs.slice(0, 10).map(([a, o]) => `${a.name} ${className(o.newClass)}→${className(a.newClass)} ↔ ${o.name} ${className(a.newClass)}→${className(o.newClass)}`);
+  S.lastMsg = `균형 맞추기: 같은 현재 반 · 같은 성별 학생 ${pairs.length}쌍(${pairs.length * 2}명)의 반을 맞바꿨습니다. 반 인원 · 남녀 수 · 현재 반별 인원은 그대로입니다.`
+    + ` 반별 평균 순위 차이 ${ser.map(x => `${x.label} ${f(x.before)}→${f(x.after)}위`).join(' · ')}`
+    + ` · 학생 수 차이 ${tags.map(x => `${x.label} ${x.before}→${x.after}명`).join(' · ')}.`
+    + (done ? '' : ' 📌고정 · 직접 옮긴 학생 · 순위가 빈 학생 · 관계 조건 때문에 여기까지 맞췄습니다.')
+    + ` 맞바꾼 학생: ${shown.join(', ')}${pairs.length > 10 ? ` 외 ${pairs.length - 10}쌍` : ''}.`
+    + ' 맞바꾼 학생은 ‘옮긴 학생’으로 남아 다시 배치해도 그대로입니다. 마음에 들지 않으면 ‘되돌리기’를 누르세요.';
+  toast(`${pairs.length}쌍을 맞바꿔 균형을 맞췄습니다`);
   commit();
 }
 
@@ -1770,6 +1937,10 @@ function renderBoard() {
   const assigned = S.students.some(s => s.newClass != null);
   const movedN = S.students.filter(isMoved).length, pinnedN = S.students.filter(s => s.locked && validClass(s)).length;
   const bad = badIds(), tot = totals();
+  // 현재 반 탭: 고르면 그 반 학생만 보고 센다(균형 표 · 학생 카드)
+  const olds = oldClasses();
+  if (!olds.includes(UI.boardOld)) UI.boardOld = null;
+  const one = UI.boardOld, view = one == null ? S.students : S.students.filter(s => s.oldClass === one);
   const sorter = {
     name: byName,
     total: (a, b) => (tot[b.id] ?? -1) - (tot[a.id] ?? -1),
@@ -1792,25 +1963,28 @@ function renderBoard() {
       <div class="stat">${TAGS.map(tg => { const k = list.filter(s => s.tags.includes(tg.key)).length; return k ? `<span class="tg ${tg.cls}">${tg.short}${k}</span>` : ''; }).join(' ')}</div></div>
       ${groups.map(g => `<div class="sec ${g === '여' ? 'f' : ''}"><h4>${label} ${g ? g + '학생' : '성별 없음'} ${n(g)}명</h4>${list.filter(s => s.gender === g).sort(sorter).map(card).join('')}</div>`).join('')}</div>`;
   };
-  const un = S.students.filter(s => s.newClass == null || s.newClass >= N);
-  const cols = (un.length ? [col(null, un, '미배정', 'unassigned')] : []).concat(cl.map(c => col(c, S.students.filter(s => s.newClass === c), className(c) + '반')));
+  const un = view.filter(s => s.newClass == null || s.newClass >= N);
+  const cols = (un.length ? [col(null, un, '미배정', 'unassigned')] : []).concat(cl.map(c => col(c, view.filter(s => s.newClass === c), className(c) + '반')));
 
   // 균형 표
-  // 값이 퍼진 정도(표준편차)의 0.3배 넘게 학년 평균에서 벗어난 반을 표시한다
+  // 값이 퍼진 정도(표준편차)의 0.3배 넘게 학년(현재 반 탭이면 그 반) 평균에서 벗어난 반을 표시한다
   const cellAvg = (list, get, who = () => true) => {
-    const all = S.students.filter(who).map(get).filter(x => x != null), m = mean(all), v = mean(list.filter(who).map(get));
+    const all = view.filter(who).map(get).filter(x => x != null), m = mean(all), v = mean(list.filter(who).map(get));
     if (v == null) return '<td>–</td>';
     const d = v - m, lim = Math.sqrt(mean(all.map(x => (x - m) ** 2))) * 0.3;
     return `<td class="num ${lim && d < -lim ? 'hi' : lim && d > lim ? 'lo' : ''}">${fmtAvg(v)}</td>`;
   };
-  const olds = oldClasses(), anySped = S.students.some(s => s.tags.includes(SPED));
+  const anySped = S.students.some(s => s.tags.includes(SPED));
+  const who = one == null ? '학년' : one + '반';
+  const pupil = s => `<span class="${s.gender === '여' ? 'nf' : 'nm'}">${esc(s.name)}</span> ${s.learnRank ?? '–'}·${s.diffRank ?? '–'}`;
   const balRows = cl.map(c => {
-    const list = S.students.filter(s => s.newClass === c);
+    const list = view.filter(s => s.newClass === c);
     const gc = g => { const l = list.filter(s => s.gender === g); return `<td class="num">${l.length}${plusSped(l)}</td>`; };
     return `<tr><td><b>${className(c)}반</b></td>${gc('남')}${gc('여')}<td class="num"><b>${list.length}</b></td>${anySped ? `<td class="num"><b>${seats(list)}</b></td>` : ''}
       ${cellAvg(list, s => tot[s.id])}${RANKS.flatMap(r => GENDERS.map(g => cellAvg(list, s => s[r.key], s => s.gender === g))).join('')}
       ${BAL_TAGS.map(t => `<td class="num">${list.filter(s => s.tags.includes(t)).length || ''}</td>`).join('')}
-      <td class="l" style="font-size:12px">${olds.map(o => `${o}반 ${list.filter(s => s.oldClass === o).length}`).join(' · ')}</td></tr>`;
+      <td class="l" style="font-size:12px">${one == null ? olds.map(o => `${o}반 ${list.filter(s => s.oldClass === o).length}`).join(' · ')
+        : [...list].sort((a, b) => GENDERS.indexOf(a.gender) - GENDERS.indexOf(b.gender) || byRank('learnRank')(a, b)).map(pupil).join(', ')}</td></tr>`;
   }).join('');
   const ws = warnings();
   const left = S.students.filter(s => !hasRanks(s)).length, tagged = S.students.filter(s => s.tags.length || s.memo).length;
@@ -1827,16 +2001,19 @@ function renderBoard() {
         ${movedN ? `<div class="hint" style="margin:0">‘다시 배치하기’는 📌고정하거나 직접 옮긴 학생 · 결과 명단에서 받아온 반(${movedN + pinnedN}명)을 그대로 둡니다. 그 대신 그 반에 있던 같은 성별 학생 하나와 맞바꿔 반 인원을 맞춥니다. 한 반 아이들이 한 진급반에 몰리지 않게 같은 현재 반 학생을 먼저 고르고, 그 가운데 생활지도곤란도 · 성적이 가장 비슷한 학생을 고릅니다.</div>` : ''}
         <div class="hint" style="margin:0">위는 현재 반마다 남·여 첫 번째 학생이 가는 반입니다. 다음 학생부터 한 반씩 옮겨 가고, ${N}개 반을 다 돌면 거꾸로 돌아옵니다(ㄹ자). 한 바퀴를 못 채우고 남는 학생은 그 바퀴의 남은 반 가운데 그 성별 정원이 적은 반(같으면 전체 정원이 적은 반)에 들어가 반 인원이 고르게 됩니다.</div>
       </div>
-      <div class="step"><b>② 순위·특이사항</b>
-        <div class="hint" style="margin:0">성적 순위, 생활지도곤란도 순위, 쌍둥이 같은 특이사항을 넣으면 아래 학생 카드에 보입니다. 보여 주기만 하고 자동으로 옮기지 않습니다.</div>
-        <div class="row"><button data-tab="rank">순위·특이사항 넣기 →</button></div>
+      <div class="step"><b>② 순위·특이사항 · 균형</b>
+        <div class="hint" style="margin:0">성적 순위, 생활지도곤란도 순위, 쌍둥이 같은 특이사항을 넣으면 아래 학생 카드에 보입니다. 넣기만 해서는 옮기지 않습니다.</div>
+        <div class="row"><button data-tab="rank">순위·특이사항 넣기 →</button>
+          <button data-act="balance" ${assigned ? '' : 'disabled'} title="같은 현재 반 · 같은 성별 학생끼리 진급반을 맞바꿔 반별 성적 · 곤란도 평균을 고르게 합니다">⚖ 균형 맞추기</button></div>
+        <div class="hint" style="margin:0">‘균형 맞추기’는 같은 현재 반 · 같은 성별 학생끼리 진급반을 맞바꿔, 반마다 남녀별 성적 · 생활지도곤란도 평균 순위 차이가 ${BAL_GAP}위 안, 생활지도 · 학습부진 학생 수 차이가 1명 안이 될 때까지 맞춥니다. 반 인원 · 남녀 수 · 현재 반별 인원은 그대로이고, 📌고정 · 직접 옮긴 학생과 순위가 빈 학생은 옮기지 않습니다. 맞바꾼 학생은 카드에 ‘가→나’로 보이고, 다시 배치해도 그대로 남습니다.</div>
         <div class="hint" style="margin:0">순위 ${left ? `<span class="badge b-warn">${left}명 남음</span>` : '<span class="badge b-ok">다 넣음</span>'} · 특이사항 ${tagged}명</div>
       </div>
       <div class="step"><b>③ 교사 조정</b>
         <div class="hint" style="margin:0">학생 카드를 다른 반으로 끌어다 놓으면 옮겨지고, 다른 학생 카드 위에 놓으면 서로 바뀝니다. 카드를 누르면 자세히 볼 수 있습니다.</div>
         <div class="row">
           <button data-act="relations">학생 관계 설정 (${S.relations.length})</button>
-          <button data-act="undo" ${UI.history.length ? '' : 'disabled'}>↶ 되돌리기${UI.history.length ? ` (${UI.history.length})` : ''}</button>
+          <button data-act="undo" ${UI.history.length ? '' : 'disabled'} title="반을 옮기거나 배치한 것을 하나씩 되돌립니다">↶ 되돌리기${UI.history.length ? ` (${UI.history.length})` : ''}</button>
+          <button data-act="snaps" title="지금 상태를 남겨 두거나, 앞에 남긴 상태로 돌아갑니다">🕘 순간 저장</button>
           <label>카드 정렬<select data-ui="boardSort">${sel([['name', '이름순'], ['total', '합산 점수순'], ['learn', '성적 순위'], ['diff', '곤란도 순위'], ['old', '이전반·번호순']], UI.boardSort)}</select></label>
         </div>
       </div>
@@ -1844,10 +2021,12 @@ function renderBoard() {
     ${S.lastMsg ? `<div class="lastmsg">${esc(S.lastMsg)}</div>` : ''}
   </div>
   ${ws.length ? `<div class="panel"><h3>확인할 점</h3><div class="warns">${ws.map(w => `<div class="notice ${w.lv === 'err' ? 'err' : w.lv === 'info' ? 'info' : ''}">${esc(w.t)}${w.act ? ` <button data-act="${w.act}">관계 설정</button>` : ''}</div>`).join('')}</div></div>` : ''}
-  ${assigned ? `<div class="panel"><h3>반별 균형</h3>
-    <div class="scroll"><table class="t balance"><thead><tr><th>반</th><th>남</th><th>여</th><th>계</th>${anySped ? '<th title="특수학생은 2명으로 셉니다">정원<br>(특수 2명)</th>' : ''}<th>합산<br>점수</th><th>성적<br>순위(남)</th><th>성적<br>순위(여)</th><th>곤란<br>순위(남)</th><th>곤란<br>순위(여)</th>${BAL_TAGS.map(t => `<th>${TAG[t].label.replace(' 곤란', '')}</th>`).join('')}<th class="l">이전반에서 온 학생</th></tr></thead>
+  ${assigned ? `<div class="panel"><div class="bal-h"><h3>반별 균형${one == null ? '' : ` — ${one}반 학생 ${view.length}명`}</h3>
+    ${olds.length > 1 ? `<span class="hint" style="margin:0">현재 반별로 보기</span><div class="seg">${[['', '전체'], ...olds.map(o => [o, o + '반'])].map(([o, l]) => `<button class="${String(one ?? '') === String(o) ? 'on' : ''}" data-act="board-old" data-old="${o}">${l}</button>`).join('')}</div>` : ''}</div>
+    <div class="scroll"><table class="t balance"><thead><tr><th>반</th><th>남</th><th>여</th><th>계</th>${anySped ? '<th title="특수학생은 2명으로 셉니다">정원<br>(특수 2명)</th>' : ''}<th>합산<br>점수</th><th>성적<br>순위(남)</th><th>성적<br>순위(여)</th><th>곤란<br>순위(남)</th><th>곤란<br>순위(여)</th>${BAL_TAGS.map(t => `<th>${TAG[t].label.replace(' 곤란', '')}</th>`).join('')}<th class="l">${one == null ? '이전반에서 온 학생' : `${one}반 학생 (성적·곤란 순위)`}</th></tr></thead>
     <tbody>${balRows}</tbody></table></div>
-    <p class="hint">점수와 순위는 평균입니다. 합산 점수(성적 40 + 생활지도곤란도 60)는 높을수록 성적이 좋고 지도가 쉬운 반입니다. 순위는 숫자가 작을수록 성적은 잘하는 학생이, 곤란도는 지도가 어려운 학생이 많습니다. 학년 평균보다 눈에 띄게 작은 반은 <span class="badge" style="background:#fff0e6;color:#a53a12">주황</span>, 큰 반은 <span class="badge" style="background:#eef3ff;color:#1f4fae">파랑</span>입니다. 학년 평균: 합산 ${fmtTotal(mean(S.students.map(s => tot[s.id])))} · 성적 ${fmtAvg(avgOf(S.students, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(S.students, 'diffRank'))}</p></div>` : ''}
+    <p class="hint">점수와 순위는 평균입니다. 합산 점수(성적 40 + 생활지도곤란도 60)는 높을수록 성적이 좋고 지도가 쉬운 반입니다. 순위는 숫자가 작을수록 성적은 잘하는 학생이, 곤란도는 지도가 어려운 학생이 많습니다. ${who} 평균보다 눈에 띄게 작은 반은 <span class="badge" style="background:#fff0e6;color:#a53a12">주황</span>, 큰 반은 <span class="badge" style="background:#eef3ff;color:#1f4fae">파랑</span>입니다. ${who} 평균: 합산 ${fmtTotal(mean(view.map(s => tot[s.id])))} · 성적 ${fmtAvg(avgOf(view, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(view, 'diffRank'))}${one == null ? '' : `<br>${one}반 학생만 셉니다. 아래 학생 카드도 ${one}반 학생만 보이고, 끌어 옮기면 그대로 옮겨집니다.`}</p></div>` : ''}
+  ${assigned && one != null ? `<div class="notice info" style="margin-bottom:12px">${one}반 학생만 보고 있습니다 (${view.length}명) <button data-act="board-old" data-old="">전체 보기</button></div>` : ''}
   ${assigned ? `<div class="board" style="--n:${cols.length};--rows:${groups.length + 1}">${cols.join('')}</div>`
     : `<div class="panel"><div class="empty"><b>아직 반을 나누지 않았습니다</b>위의 ‘배치하기’를 누르면 규칙대로 나눕니다. 순위는 나중에 넣어도 됩니다.<br>학생 ${S.students.length}명 · ${N}개 반</div></div>`}`;
   bindBoardDnD();
@@ -2046,23 +2225,50 @@ document.addEventListener('click', e => {
   const m = stuMap();
   switch (act) {
     case 'toggle-save-menu': menu.hidden = !menu.hidden; return;
+    case 'snaps': openSnaps(); return;
+    case 'snap-save': {
+      const inp = $('#snap-label');
+      if (!snapshot(inp ? inp.value.trim() : '', false)) return;
+      if (inp) inp.value = '';
+      $('#snap-list').innerHTML = snapRows();
+      toast('지금 상태를 순간 저장에 남겼습니다');
+      return;
+    }
+    case 'snap-load': loadSnap(b.dataset.id); return;
+    case 'snap-del':
+      if (!confirm('이 순간 저장을 지울까요?')) return;
+      putSnaps(snaps().filter(x => x.id !== b.dataset.id));
+      $('#snap-list').innerHTML = snapRows();
+      return;
+    case 'snap-clear': {
+      const n = snaps().length;
+      if (!n) return toast('지울 순간 저장이 없습니다');
+      if (!confirm(`이 브라우저에 남긴 순간 저장 ${n}개를 모두 지울까요? 되돌릴 수 없습니다.\n(지금 작업은 그대로 둡니다)`)) return;
+      try { localStorage.removeItem(SNAP_KEY); } catch (e) { /* 저장 불가 환경 */ }
+      $('#snap-list').innerHTML = snapRows();
+      toast('순간 저장을 모두 지웠습니다');
+      return;
+    }
     case 'pick-files': $('#file-input').click(); return;
     case 'template': downloadTemplate(); return;
     case 'sample': loadSample(); return;
     case 'goto-rank': UI.rankClass = cls; UI.tab = 'rank'; render(); window.scrollTo(0, 0); return;
     case 'export-class': exportClass(cls); return;
     case 'del-class': {
-      if (!confirm(`${cls}반 학생 ${S.students.filter(s => s.oldClass === cls).length}명을 목록에서 지울까요?`)) return;
+      if (!confirm(`${cls}반 학생 ${S.students.filter(s => s.oldClass === cls).length}명을 목록에서 지울까요?\n(지금 상태는 ‘순간 저장’에 남겨 둡니다)`)) return;
+      snapshot(`${cls}반 지우기 전`, true);
       const gone = new Set(S.students.filter(s => s.oldClass === cls).map(s => s.id));
       S.students = S.students.filter(s => !gone.has(s.id));
       S.relations = S.relations.filter(r => !gone.has(r.a) && !gone.has(r.b));
       commit(); return;
     }
     case 'reset-all':
-      if (!confirm('올린 명단과 순위, 배정 결과를 모두 지웁니다. 계속할까요?\n(필요하면 먼저 ‘작업 파일 저장’을 하세요)')) return;
+      if (!confirm('올린 명단과 순위, 배정 결과를 모두 지웁니다. 계속할까요?\n(지금 상태는 ‘순간 저장’에 남겨 둡니다. 다른 컴퓨터로 옮기려면 먼저 ‘작업 파일 저장’을 하세요)')) return;
+      snapshot('모두 지우기 전', true);
       { const keep = S.settings; S = defaultState(); Object.assign(S.settings, { curYear: keep.curYear, newYear: keep.newYear, curGrade: keep.curGrade, curClass: keep.curClass, newGrade: keep.newGrade, numClasses: keep.numClasses }); UI.history = []; }
       commit(); return;
     case 'rank-class': UI.rankClass = cls; render(); return;
+    case 'board-old': UI.boardOld = b.dataset.old === '' ? null : +b.dataset.old; render(); return;
     case 'rank': {
       const s = m.get(b.dataset.id), key = b.dataset.key;
       s[key] = s[key] == null ? nextRank(s.oldClass, key) : null;
@@ -2073,6 +2279,7 @@ document.addEventListener('click', e => {
     case 'rank-clear': {
       const r = RANKS.find(x => x.key === b.dataset.key);
       if (!confirm(`${UI.rankClass}반의 ${r.label} 순위를 모두 지울까요?`)) return;
+      snapshot(`${UI.rankClass}반 ${r.label} 순위 지우기 전`, true);
       inClass(UI.rankClass).forEach(s => { s[r.key] = null; });
       commit({ silent: true });
       refreshRanks();
@@ -2102,6 +2309,7 @@ document.addEventListener('click', e => {
     case 'place': runPlace(); return;
     case 'place-all': runPlace(true); return;
     case 'undo': undo(); return;
+    case 'balance': runBalance(); return;
     case 'relations': openRelations(); return;
     case 'add-rel': {
       const a = $('#rel-a').value, bb = $('#rel-b').value;
@@ -2137,7 +2345,8 @@ document.addEventListener('change', e => {
   if (t.id === 'work-input') {
     const f = t.files[0]; t.value = '';
     if (!f) return;
-    if (S.students.length && !confirm('지금 작업을 이 작업 파일로 바꿀까요?')) return;
+    if (S.students.length && !confirm('지금 작업을 이 작업 파일로 바꿀까요?\n(지금 상태는 ‘순간 저장’에 남겨 둡니다)')) return;
+    snapshot('작업 파일 불러오기 전', true);
     f.text().then(txt => {
       const d = JSON.parse(txt); const st = d.state || d;
       if (!st.students) throw new Error('작업 파일 형식이 아닙니다');

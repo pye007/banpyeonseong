@@ -6,7 +6,7 @@ const XLSX = require('../src/lib/xlsx.full.min.js');
 const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
 const body = src.slice(0, src.indexOf('// ================= 시작 =================')) + `
 ;render = () => {}; toast = m => { last = m; }; persist = () => {}; let last = '';
-return { adoptState, runPlace, exportResult, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, form3Blocks, newRoster, totalRanks, get S() { return S; }, get last() { return last; } };`;
+return { adoptState, runPlace, runBalance, balanceSums, isBalanced, undo, BAL_GAP, exportResult, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, form3Blocks, newRoster, totalRanks, get S() { return S; }, get last() { return last; } };`;
 const any = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : any), apply: () => any, set: () => true });
 const asked = [], confirmed = [];
 let saved = null; // 내려받은 파일
@@ -335,5 +335,78 @@ for (const t of [...app.form1Blocks(1), ...app.form2Blocks(0), ...app.form3Block
   app.runPlace(true);
   assert(/받아온 학생 25명도 규칙대로/.test(confirmed[0]), confirmed[0]);
   assert(app.S.students.every(s => s.newClass === s.snakeClass));
+
+  // 12) 순간 저장: 남기고, 앞의 상태로 돌아가고, 돌아가기 전 상태도 남아 다시 돌아올 수 있다.
+  // 큰 작업 앞에서는 저절로 남기되 같은 상태는 또 남기지 않고, 저절로 남긴 것은 최근 10개만 둔다
+  {
+    const store = new Map();
+    let limit = Infinity;
+    const mem = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { if (String(v).length > limit) throw new Error('quota'); store.set(k, String(v)); }, removeItem: k => store.delete(k) };
+    const said = [];
+    const b = new Function('document', 'window', 'localStorage', 'XLSX', 'confirm', 'prompt', 'setTimeout', 'clearTimeout', body.replace('return { adoptState,', 'return { snapshot, snaps, loadSnap, adoptState,'))(
+      any, win, mem, XLSX, m => { said.push(m); return true; }, (m, d) => d, () => 0, () => {});
+    b.adoptState({ v: 3, students: b.makeSample().students, settings: { numClasses: 4 } });
+    b.runPlace();
+    assert.strictEqual(b.snaps().length, 0, '처음 배치하기 앞에는 남길 배치가 없다');
+    assert(b.snapshot('1차 배치', false));
+    const first = b.S.students.map(s => s.newClass);
+    const s0 = b.S.students[0], to = (s0.newClass + 1) % 4;
+    s0.newClass = to; // 교사가 옮김
+    b.runPlace(true);
+    assert.deepStrictEqual(b.snaps().map(x => [x.label, x.auto]), [['옮긴 학생도 다시 배치하기 전', true], ['1차 배치', false]]);
+    assert.strictEqual(JSON.parse(b.snaps()[0].state).students[0].newClass, to);
+    b.snapshot('또', true); b.snapshot('또', true);
+    assert.strictEqual(b.snaps().filter(x => x.label === '또').length, 1, '같은 상태는 한 번만');
+
+    s0.newClass = to; s0.learnRank = null; // 옮기고 순위도 지운 뒤 1차 배치로 돌아간다
+    b.loadSnap(b.snaps().find(x => x.label === '1차 배치').id);
+    assert(/1차 배치.*돌아갈까요/s.test(said.at(-1)), said.at(-1));
+    assert.deepStrictEqual(b.S.students.map(s => s.newClass), first);
+    assert.notStrictEqual(b.S.students[0].learnRank, null);
+    assert.strictEqual(b.snaps()[0].label, '돌아가기 전 상태');
+    b.loadSnap(b.snaps()[0].id); // 다시 돌아온다
+    assert.deepStrictEqual([b.S.students[0].newClass, b.S.students[0].learnRank], [to, null]);
+
+    for (let i = 0; i < 12; i++) { b.S.lastMsg = `바꿈 ${i}`; b.snapshot(`저절로 ${i}`, true); }
+    assert.deepStrictEqual([b.snaps().filter(x => x.auto).length, b.snaps().filter(x => !x.auto).map(x => x.label)], [10, ['1차 배치']]);
+    // 저장 공간이 모자라면 저절로 남긴 오래된 것부터 지우고, 직접 남긴 것은 지우지 않는다
+    limit = JSON.stringify(b.snaps().slice(0, 4)).length;
+    assert(b.snapshot('새로', false));
+    const left = b.snaps();
+    assert.deepStrictEqual([left.filter(x => !x.auto).map(x => x.label), left.filter(x => x.auto).length <= 3], [['새로', '1차 배치'], true]);
+    assert.strictEqual(left[1].label, '저절로 11', '최근 것이 남는다');
+  }
+  // 13) 균형 맞추기: 같은 현재 반 · 같은 성별 학생끼리만 맞바꿔 반별 남녀 · 현재 반 · 특수 구성은 그대로,
+  // 남녀별 성적 · 곤란도 평균 순위 차이는 BAL_GAP위 안. 고정한 학생은 그대로, 관계는 깨지지 않고, 다시 배치해도 남는다
+  {
+    const { students, twins } = app.makeSample();
+    app.adoptState({ v: 3, students, settings: { numClasses: 4, placeBy: 'number' }, relations: [{ id: 'tw', a: twins[0], b: twins[1], type: 'apart' }] });
+    app.runPlace();
+    const pinned = app.S.students.find(s => s.oldClass === 2 && s.gender === '여');
+    pinned.locked = true;
+    const looks = () => JSON.stringify(app.S.students.map(s => s.newClass));
+    const mix = () => JSON.stringify([0, 1, 2, 3].map(c => app.S.students.filter(s => s.newClass === c).map(s => `${s.oldClass}${s.gender}${s.tags.includes('특수학급') ? '특' : ''}`).sort()));
+    const gaps = () => { const b = app.balanceSums(), g = a => Math.max(...a) - Math.min(...a); return b.ser.map(x => g(x.sum.map((v, c) => v / x.n[c]))).concat(b.tags.map(x => g(x.n))); };
+    const was = { mix: mix(), gaps: gaps(), at: looks(), pin: pinned.newClass };
+    assert(!app.isBalanced(app.balanceSums()), `번호순 예시 자료는 고르지 않다 ${was.gaps.map(v => v.toFixed(1))}`);
+    app.runBalance();
+    const moved = app.S.students.filter(s => s.newClass !== s.snakeClass);
+    const n = +app.S.lastMsg.match(/학생 (\d+)쌍/)[1];
+    console.log('균형 맞추기', `${n}쌍`, '차이', was.gaps.map(v => v.toFixed(1)).join(' '), '→', gaps().map(v => v.toFixed(1)).join(' '));
+    assert.strictEqual(mix(), was.mix, '반별 남녀 · 현재 반 · 특수 구성은 그대로');
+    assert(app.isBalanced(app.balanceSums()), app.S.lastMsg);
+    assert(gaps().slice(0, 4).every(v => v <= app.BAL_GAP) && gaps().slice(4).every(v => v <= 1));
+    assert.strictEqual(moved.length, 2 * n, '한 학생은 한 번만 맞바꾼다');
+    assert(n > 0 && n <= 20, `${n}쌍`);
+    assert.strictEqual(pinned.newClass, was.pin);
+    assert.deepStrictEqual(app.warnings().filter(w => /조건|다른 반/.test(w.t)), []);
+    const after = looks();
+    app.runPlace();
+    assert.strictEqual(looks(), after, '다시 배치해도 맞바꾼 반이 그대로');
+    app.runBalance();
+    assert(/이미 고르게/.test(app.last), app.last);
+    app.undo(); app.undo(); // 다시 배치 · 균형 맞추기를 되돌린다
+    assert.strictEqual(looks(), was.at);
+  }
   console.log('모두 통과');
 })().catch(e => { console.error(e); process.exit(1); });

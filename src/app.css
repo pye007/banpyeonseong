@@ -286,3 +286,10 @@ table.dt td.db { font-weight: 700; }
   .a4 { box-shadow: none; margin: 0; padding: 0; width: auto; min-height: 0; page-break-after: always; }
   @page { size: A4; margin: 15mm 20mm; }
 }
+.bal-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.bal-h h3 { margin: 0 auto 0 0; }
+.bal-h .seg { margin: 0; flex-wrap: wrap; }
+.bal-h .seg button { padding: 5px 12px; }
+.balance .nm { color: var(--m-ink); }
+.balance .nf { color: var(--f-ink); }
+.b-auto { background: #eef1f5; color: var(--muted); }
