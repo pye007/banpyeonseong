@@ -293,3 +293,5 @@ table.dt td.db { font-weight: 700; }
 .balance .nm { color: var(--m-ink); }
 .balance .nf { color: var(--f-ink); }
 .b-auto { background: #eef1f5; color: var(--muted); }
+.pct-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 400; color: var(--ink); }
+.pct-row input { width: 72px; }

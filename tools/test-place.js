@@ -6,7 +6,7 @@ const XLSX = require('../src/lib/xlsx.full.min.js');
 const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
 const body = src.slice(0, src.indexOf('// ================= 시작 =================')) + `
 ;render = () => {}; toast = m => { last = m; }; persist = () => {}; let last = '';
-return { adoptState, runPlace, runBalance, balanceSums, isBalanced, undo, BAL_GAP, exportResult, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, form3Blocks, newRoster, totalRanks, get S() { return S; }, get last() { return last; } };`;
+return { adoptState, runPlace, runBalance, balanceSums, isBalanced, spedIn, pct, undo, BAL_GAP, exportResult, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, form3Blocks, newRoster, totalRanks, get S() { return S; }, get last() { return last; } };`;
 const any = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : any), apply: () => any, set: () => true });
 const asked = [], confirmed = [];
 let saved = null; // 내려받은 파일
@@ -407,6 +407,57 @@ for (const t of [...app.form1Blocks(1), ...app.form2Blocks(0), ...app.form3Block
     assert(/이미 고르게/.test(app.last), app.last);
     app.undo(); app.undo(); // 다시 배치 · 균형 맞추기를 되돌린다
     assert.strictEqual(looks(), was.at);
+  }
+  // 14) 균형 맞추기 — 특수학생 둘이 한 반에 몰리면 하나를 보내고 그 반의 같은 성별 학생 둘을 데려온다(정원 그대로).
+  // 생활지도 곤란 학생은 특수학생과 함께 세어 반마다 1명 차이 안. 다시 배치해도 그대로, 되돌리기로 돌아간다
+  {
+    const base = app.makeSample().students;
+    const sped0 = base.find(s => s.tags.includes('특수학급'));
+    let two = null;
+    for (const cand of base.filter(s => s.gender === sped0.gender && s.oldClass !== sped0.oldClass && !s.tags.length)) {
+      const st = app.makeSample().students;
+      st.find(s => s.oldClass === cand.oldClass && s.oldNo === cand.oldNo).tags.push('특수학급');
+      app.adoptState({ v: 3, students: st, settings: { numClasses: 4, placeBy: 'learn' } });
+      app.runPlace();
+      if (Math.max(...app.spedIn()) === 2) { two = cand.id; break; }
+    }
+    assert(two, '특수학생 둘이 한 반에 들어가는 예시를 찾지 못함');
+    const seatKey = () => JSON.stringify([0, 1, 2, 3].map(c => ['남', '여'].map(g => app.seats(app.S.students.filter(s => s.newClass === c && s.gender === g)))));
+    const k0 = seatKey(), at0 = JSON.stringify(app.S.students.map(s => s.newClass));
+    const comb = () => app.balanceSums().tags[0].n;
+    console.log('특수', app.spedIn().join(' '), '생활지도+특수', comb().join(' '));
+    app.runBalance();
+    console.log('  →', app.spedIn().join(' '), '/', comb().join(' '));
+    assert(/특수학생이 한 반에 몰리지 않게/.test(app.S.lastMsg), app.S.lastMsg);
+    assert.deepStrictEqual([Math.max(...app.spedIn()), seatKey()], [1, k0], '특수학생은 한 반에 하나, 정원은 그대로');
+    assert(Math.max(...comb()) - Math.min(...comb()) <= 1, `생활지도 곤란 + 특수 ${comb()}`);
+    assert(app.isBalanced(app.balanceSums()), app.S.lastMsg);
+    const at1 = JSON.stringify(app.S.students.map(s => s.newClass));
+    app.runPlace();
+    assert.strictEqual(JSON.stringify(app.S.students.map(s => s.newClass)), at1, '다시 배치해도 그대로');
+    app.undo(); app.undo();
+    assert.strictEqual(JSON.stringify(app.S.students.map(s => s.newClass)), at0);
+  }
+  // 15) 합산 점수 비율(성적 : 생활지도곤란도)은 학년부장이 정한다. 예전 작업 파일은 기본 40 : 60, 0 ~ 100 밖은 끝으로
+  {
+    const st = make([[13, 12]]);
+    st.forEach((s, i) => { s.learnRank = i + 1; s.diffRank = i + 1; }); // 1번: 성적 1위 · 곤란 1위(가장 어려움), 25번: 둘 다 25위
+    app.adoptState({ v: 3, students: st });
+    const [A, B] = ['1남1', '1여12'];
+    assert.deepStrictEqual([app.S.settings.learnPct, app.pct()], [40, { learn: 40, diff: 60 }]);
+    assert.deepStrictEqual([app.totals()[A], app.totals()[B], app.totalRanks()[B]], [40, 60, 1]);
+    app.S.settings.learnPct = 70;
+    assert.deepStrictEqual([app.totals()[A], app.totals()[B], app.totalRanks()[A]], [70, 30, 1], '성적 70 : 곤란도 30');
+    app.adoptState({ v: 3, students: st, settings: { learnPct: 150 } });
+    assert.deepStrictEqual(app.pct(), { learn: 100, diff: 0 });
+    // 곤란도 0% 면 균형 맞추기는 곤란도 평균을 맞추지 않는다
+    const { students } = app.makeSample();
+    app.adoptState({ v: 3, students, settings: { numClasses: 4, learnPct: 100 } });
+    app.runPlace();
+    app.runBalance();
+    const b = app.balanceSums(), gap = x => { const a = x.sum.map((v, c) => v / x.n[c]); return Math.max(...a) - Math.min(...a); };
+    assert(b.ser.filter(x => x.k === 'learnRank').every(x => gap(x) <= app.BAL_GAP), '성적은 맞춘다');
+    assert(app.isBalanced(b));
   }
   console.log('모두 통과');
 })().catch(e => { console.error(e); process.exit(1); });
