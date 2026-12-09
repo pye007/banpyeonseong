@@ -1280,15 +1280,33 @@ function unlike(a, b, size) {
   const tagGap = ['생활지도', '학습부진'].filter(t => a.tags.includes(t) !== b.tags.includes(t)).length;
   return (a.tags.includes(SPED) !== b.tags.includes(SPED) ? 10 : 0) + tagGap * 0.5 + (w ? d / w : 1);
 }
+// o 를 to 반으로 옮기면 ‘다른 반 · 같은 반’ 관계가 새로 깨지는가(1) 아닌가(0)
+function breaksRelation(o, to) {
+  const m = stuMap();
+  return S.relations.some(r => {
+    if (r.a !== o.id && r.b !== o.id) return false;
+    const other = m.get(r.a === o.id ? r.b : r.a);
+    if (!other || other.newClass == null) return false;
+    return r.type === 'apart' ? other.newClass === to : other.newClass === o.newClass && other.newClass !== to;
+  }) ? 1 : 0;
+}
 // 규칙대로 놓은 뒤, 교사가 정한 반이 규칙과 다른 학생은 그 반으로 보낸다. 그만큼 인원이 틀어지지 않게, 그 반에 규칙대로 들어간
-// 같은 성별 학생 가운데 생활지도곤란도 · 성적이 가장 비슷한 학생(같으면 같은 현재 반)을 그 학생의 규칙 자리로 맞바꾼다.
+// 같은 성별 학생 하나를 그 학생의 규칙 자리로 맞바꾼다. 고르는 차례:
+//  ① 특수학생 여부가 같은 학생(정원이 같게)
+//  ② 현재 반 인원: 바꾼 뒤 현재 반마다 진급반별 학생 수가 덜 치우치는 학생. 보통은 옮긴 학생과 같은 현재 반 학생이라
+//     한 반 아이들이 한 진급반에 몰리지 않는다
+//  ③ 생활지도곤란도 · 성적이 가장 비슷한 학생(생활지도 · 학습부진 표시도 봄)
 // 교사가 정한 학생끼리 서로 자리를 바꾼 꼴이면 따로 바꾸지 않는다.
-// kept: 학생 id → 교사가 정한 반, slot: 학생 id → 이번에 규칙대로 놓인 반(교사가 정한 학생만)
-function keepTeacherClasses(kept, slot) {
-  const size = {};
-  for (const s of S.students) size[s.oldClass] = (size[s.oldClass] || 0) + 1;
-  const used = new Set(), pairs = [], alone = [];
-  const all = [...kept].map(([id, c]) => ({ s: S.students.find(x => x.id === id), c, at: slot.get(id) }));
+// kept: 학생 id → 교사가 정한 반, slot: 학생 id → 이번에 규칙대로 놓인 반(교사가 정한 학생 가운데 규칙대로 놓은 학생만)
+function keepTeacherClasses(kept, slot, used) {
+  const N = S.settings.numClasses, size = {}, mix = {};
+  const all = [...kept].map(([id, c]) => ({ s: S.students.find(x => x.id === id), c, at: slot.has(id) ? slot.get(id) : c }));
+  for (const k of all) k.s.newClass = k.c;
+  for (const s of S.students) {
+    size[s.oldClass] = (size[s.oldClass] || 0) + 1;
+    (mix[s.oldClass] = mix[s.oldClass] || Array(N).fill(0))[s.newClass] += 1; // 현재 반마다 진급반별 학생 수
+  }
+  const pairs = [], alone = [];
   const away = all.filter(k => k.at !== k.c).sort((a, b) => a.s.oldClass - b.s.oldClass || byNo(a.s, b.s));
   const done = new Set();
   for (const a of away) for (const b of away) {
@@ -1297,13 +1315,62 @@ function keepTeacherClasses(kept, slot) {
   }
   for (const k of away) {
     if (done.has(k)) continue;
+    // o 를 k.c 에서 k.at 으로 옮길 때 o 의 현재 반이 얼마나 더 치우치는가(제곱합이 늘어나는 만큼)
+    const tilt = o => { const m = mix[o.oldClass]; return 2 * (m[k.at] - m[k.c]) + 2; };
     const p = S.students.filter(o => !kept.has(o.id) && !used.has(o.id) && o.gender === k.s.gender && o.newClass === k.c)
-      .map(o => ({ o, d: unlike(k.s, o, size) + (o.oldClass === k.s.oldClass ? 0 : 1e-6) }))
-      .sort((x, y) => x.d - y.d || x.o.oldClass - y.o.oldClass || byNo(x.o, y.o))[0];
-    if (p) { used.add(p.o.id); p.o.newClass = p.o.snakeClass = k.at; pairs.push([k.s, p.o]); } else alone.push(k.s);
+      .map(o => ({ o, sp: o.tags.includes(SPED) !== k.s.tags.includes(SPED), r: breaksRelation(o, k.at), t: tilt(o), d: unlike(k.s, o, size) }))
+      .sort((x, y) => x.sp - y.sp || x.r - y.r || x.t - y.t || x.d - y.d || (x.o.oldClass === k.s.oldClass ? 0 : 1) - (y.o.oldClass === k.s.oldClass ? 0 : 1) || x.o.oldClass - y.o.oldClass || byNo(x.o, y.o))[0];
+    if (!p) { alone.push(k.s); continue; }
+    used.add(p.o.id);
+    p.o.newClass = p.o.snakeClass = k.at;
+    mix[p.o.oldClass][k.c]--; mix[p.o.oldClass][k.at]++;
+    pairs.push([k.s, p.o]);
   }
-  for (const k of all) k.s.newClass = k.c;
   return { pairs, alone };
+}
+// 그래도 반마다 남녀 정원이 1명 넘게 차이 나면(다른 반 선생님이 따로 배치해 보낸 결과 명단이 한쪽에 몰렸을 때 같은) 교사가 정하지 않은
+// 학생을 많은 반에서 적은 반으로 하나씩 옮긴다. 고르는 차례: 특수학생이 아닌 학생 → 옮긴 뒤 현재 반 아이들이 덜 치우치는 학생 →
+// 생활지도 · 학습부진 표시가 없고 성적 · 곤란도가 가운데에 가까운 학생(반 분위기를 덜 바꾸게). taken 은 이미 맞바꾼 학생
+function evenOut(kept, taken) {
+  const N = S.settings.numClasses, size = {}, mix = {}, moved = [];
+  for (const s of S.students) {
+    size[s.oldClass] = (size[s.oldClass] || 0) + 1;
+    (mix[s.oldClass] = mix[s.oldClass] || Array(N).fill(0))[s.newClass] += 1;
+  }
+  const seatsIn = (c, g) => seats(S.students.filter(s => s.newClass === c && (!g || s.gender === g)));
+  const middle = s => {
+    const p = rankPos(s, size);
+    return (p.diff == null ? 0.3 : 0.6 * Math.abs(p.diff - 0.5)) + (p.learn == null ? 0.2 : 0.4 * Math.abs(p.learn - 0.5))
+      + ['생활지도', '학습부진'].filter(t => s.tags.includes(t)).length * 0.5;
+  };
+  for (let guard = 0; guard < S.students.length; guard++) {
+    const cl = classList(), spreadOf = g => { const a = cl.map(c => seatsIn(c, g)); return Math.max(...a) - Math.min(...a); };
+    // 옮길 수 있는 (성별, 많은 반, 적은 반): 그 성별 정원이 가장 많은 반 → 가장 적은 반. 남녀는 고른데 전체가 2명 넘게 차이 나면
+    // 전체가 가장 많은 반 → 가장 적은 반으로, 그 성별이 한 명 더 많은 쪽
+    const top = (list, f) => { const v = Math.max(...list.map(f)); return list.filter(c => f(c) === v); };
+    let ways = [];
+    const bad = GENDERS.filter(x => spreadOf(x) > 1);
+    if (bad.length) {
+      const w = Math.max(...bad.map(spreadOf));
+      for (const g of bad.filter(x => spreadOf(x) === w))
+        for (const src of top(cl, c => seatsIn(c, g))) for (const dst of top(cl, c => -seatsIn(c, g))) ways.push({ g, src, dst });
+    } else if (spreadOf() > 1) {
+      for (const src of top(cl, c => seatsIn(c))) for (const dst of top(cl, c => -seatsIn(c)))
+        for (const g of GENDERS) if (seatsIn(src, g) > seatsIn(dst, g)) ways.push({ g, src, dst });
+    }
+    if (!ways.length) break;
+    // 그 가운데 옮긴 뒤 현재 반 아이들이 가장 덜 치우치는 학생 하나(같으면 전체 정원이 많은 반 → 적은 반, 가운데에 가까운 학생)
+    const p = ways.flatMap(({ g, src, dst }) => S.students
+      .filter(o => o.newClass === src && o.gender === g && !kept.has(o.id) && !taken.has(o.id))
+      .map(o => ({ o, src, dst, sp: o.tags.includes(SPED) ? 1 : 0, r: breaksRelation(o, dst), t: 2 * (mix[o.oldClass][dst] - mix[o.oldClass][src]) + 2, w: seatsIn(dst) - seatsIn(src), d: middle(o) })))
+      .sort((x, y) => x.sp - y.sp || x.r - y.r || x.t - y.t || x.w - y.w || x.d - y.d || x.o.oldClass - y.o.oldClass || byNo(x.o, y.o) || x.dst - y.dst)[0];
+    if (!p) break;
+    p.o.newClass = p.o.snakeClass = p.dst;
+    mix[p.o.oldClass][p.src]--; mix[p.o.oldClass][p.dst]++;
+    taken.add(p.o.id);
+    moved.push([p.o, p.src, p.dst]);
+  }
+  return moved;
 }
 // 규칙대로 놓는다. 순위·특이사항으로 학생을 옮기는 일은 교사가 한다. all 이 아니면 교사가 정한 반(고정 · 직접 옮김 · 받아온 반)은
 // 그대로 두고, 고정만 남기려면 all
@@ -1326,13 +1393,24 @@ function runPlace(all) {
     const n = s.tags.includes(SPED) ? 2 : 1;
     cnt[s.gender][c] += n; cnt.all[c] += n;
   };
-  for (const cls of oldClasses()) for (const g of GENDERS) placeGroup(cls, g, owe[g], cnt, place);
-  const { pairs, alone } = keepTeacherClasses(kept, slot);
+  // 한 현재 반 · 한 성별이 모두 교사가 정한 반이면(다른 반 선생님이 보낸 결과 명단 같은) 그 묶음은 차례를 쓰지 않고 그 반에 먼저 센다.
+  // 그래서 남은 학생이 맞바꿈 없이 ㄹ자로 고르게 들어가, 내 반 아이들이 몇 진급반에 몰리지 않는다
+  const groups = oldClasses().flatMap(cls => GENDERS.map(g => [cls, g, group(cls, g)])).filter(([, , list]) => list.length);
+  const fixed = ([, , list]) => list.every(s => kept.has(s.id));
+  for (const [, , list] of groups.filter(fixed)) for (const s of list) {
+    const n = s.tags.includes(SPED) ? 2 : 1;
+    cnt[s.gender][s.newClass] += n; cnt.all[s.newClass] += n;
+  }
+  for (const [cls, g] of groups.filter(x => !fixed(x))) placeGroup(cls, g, owe[g], cnt, place);
+  const taken = new Set();
+  const { pairs, alone } = keepTeacherClasses(kept, slot, taken);
+  const evened = kept.size ? evenOut(kept, taken) : [];
   const names = list => list.slice(0, 6).join(', ') + (list.length > 6 ? ` 외 ${list.length - 6}쌍` : '');
   S.lastMsg = `배치 완료 (${S.settings.placeBy === 'learn' ? '성적순' : '번호순'}). 현재 반마다 시작 반을 한 칸씩 밀었습니다. 한 바퀴를 못 채우고 남는 학생은 그 성별 정원이 적은 반부터 넣어 반 인원을 고르게 했습니다.${S.students.some(s => s.tags.includes(SPED)) ? ' 특수학생은 2명으로 세어, 그 학생이 들어간 반은 같은 성별의 다음 차례를 한 번 건너뛰었습니다(남녀 정원을 고르게).' : ''}`
     + (kept.size ? ` 📌고정 · 직접 옮김 · 받아온 반 ${kept.size}명은 그대로 두었습니다.` : '')
-    + (pairs.length ? ` 그 반에 있던 같은 성별 학생 가운데 생활지도곤란도 · 성적이 가장 비슷한 학생 ${pairs.length}명을 대신 맞바꿨습니다: ${names(pairs.map(([k, p]) => `${k.name} ↔ ${p.name}`))}.` : '')
-    + (alone.length ? ` 맞바꿀 학생이 없어 그 반만 인원이 늘어난 학생: ${alone.map(s => s.name).join(', ')}.` : '')
+    + (pairs.length ? ` 그 반에 있던 같은 성별 학생 ${pairs.length}명을 대신 맞바꿨습니다(같은 현재 반 아이들이 몰리지 않게, 생활지도곤란도 · 성적이 비슷한 학생으로): ${names(pairs.map(([k, p]) => `${k.name} ↔ ${p.name}`))}.` : '')
+    + (alone.length ? ` 맞바꿀 학생이 없던 학생: ${alone.map(s => s.name).join(', ')}.` : '')
+    + (evened.length ? ` 반 인원을 맞추려고 ${evened.length}명을 옮겼습니다: ${names(evened.map(([s, a, b]) => `${s.name} ${className(a)}→${className(b)}`)).replace('쌍', '명')}.` : '')
     + ' 순위 때문에 자동으로 옮긴 학생은 없습니다.';
   toast('배치를 마쳤습니다');
   commit();
@@ -1746,7 +1824,7 @@ function renderBoard() {
           <button class="primary" data-act="place">${assigned ? '다시 배치하기' : '배치하기'}</button>
           ${movedN ? `<button data-act="place-all" title="직접 옮긴 학생과 받아온 반도 규칙대로 다시 놓습니다(📌고정한 학생은 그대로)">옮긴 학생도 다시 배치</button>` : ''}
         </div>
-        ${movedN ? `<div class="hint" style="margin:0">‘다시 배치하기’는 📌고정하거나 직접 옮긴 학생 · 결과 명단에서 받아온 반(${movedN + pinnedN}명)을 그대로 둡니다. 그 대신 그 반에 있던 같은 성별 학생 가운데 생활지도곤란도 · 성적이 가장 비슷한 학생을 맞바꿔 반 인원을 맞춥니다.</div>` : ''}
+        ${movedN ? `<div class="hint" style="margin:0">‘다시 배치하기’는 📌고정하거나 직접 옮긴 학생 · 결과 명단에서 받아온 반(${movedN + pinnedN}명)을 그대로 둡니다. 그 대신 그 반에 있던 같은 성별 학생 하나와 맞바꿔 반 인원을 맞춥니다. 한 반 아이들이 한 진급반에 몰리지 않게 같은 현재 반 학생을 먼저 고르고, 그 가운데 생활지도곤란도 · 성적이 가장 비슷한 학생을 고릅니다.</div>` : ''}
         <div class="hint" style="margin:0">위는 현재 반마다 남·여 첫 번째 학생이 가는 반입니다. 다음 학생부터 한 반씩 옮겨 가고, ${N}개 반을 다 돌면 거꾸로 돌아옵니다(ㄹ자). 한 바퀴를 못 채우고 남는 학생은 그 바퀴의 남은 반 가운데 그 성별 정원이 적은 반(같으면 전체 정원이 적은 반)에 들어가 반 인원이 고르게 됩니다.</div>
       </div>
       <div class="step"><b>② 순위·특이사항</b>
