@@ -1263,31 +1263,77 @@ function placeGroup(cls, g, owe, cnt, place) {
     put(list[i++], placedClass(cls, g, k++));
   }
 }
-// 규칙대로만 놓는다. 순위·특이사항으로 학생을 옮기는 일은 교사가 한다
-function runPlace() {
+// 교사가 정한 반: 📌고정한 학생, 처음 배치에서 직접 옮긴 학생, 반편성 결과 명단에서 진급반을 받아온 학생(처음 배치가 없음)
+const validClass = s => s.newClass != null && s.newClass < S.settings.numClasses;
+const isMoved = s => validClass(s) && !s.locked && s.newClass !== s.snakeClass;
+// 맞바꿀 학생을 고를 때 견주는 것: 현재 반 안의 성적 · 생활지도곤란도 순위를 0(1위) ~ 1(마지막)로 고른 값
+function rankPos(s, size) {
+  const n = size[s.oldClass] || 1, at = r => (r == null ? null : n > 1 ? (r - 1) / (n - 1) : 0);
+  return { learn: at(s.learnRank), diff: at(s.diffRank) };
+}
+// 두 학생이 얼마나 다른가(작을수록 비슷). 합산 점수처럼 곤란도 60 · 성적 40으로 보고, 생활지도 · 학습부진 표시가 다르면 더 멀다.
+// 특수학생 여부가 다르면 정원이 달라지므로 가장 멀다
+function unlike(a, b, size) {
+  const pa = rankPos(a, size), pb = rankPos(b, size);
+  let d = 0, w = 0;
+  for (const [k, wt] of [['diff', 0.6], ['learn', 0.4]]) if (pa[k] != null && pb[k] != null) { d += wt * Math.abs(pa[k] - pb[k]); w += wt; }
+  const tagGap = ['생활지도', '학습부진'].filter(t => a.tags.includes(t) !== b.tags.includes(t)).length;
+  return (a.tags.includes(SPED) !== b.tags.includes(SPED) ? 10 : 0) + tagGap * 0.5 + (w ? d / w : 1);
+}
+// 규칙대로 놓은 뒤, 교사가 정한 반이 규칙과 다른 학생은 그 반으로 보낸다. 그만큼 인원이 틀어지지 않게, 그 반에 규칙대로 들어간
+// 같은 성별 학생 가운데 생활지도곤란도 · 성적이 가장 비슷한 학생(같으면 같은 현재 반)을 그 학생의 규칙 자리로 맞바꾼다.
+// 교사가 정한 학생끼리 서로 자리를 바꾼 꼴이면 따로 바꾸지 않는다.
+// kept: 학생 id → 교사가 정한 반, slot: 학생 id → 이번에 규칙대로 놓인 반(교사가 정한 학생만)
+function keepTeacherClasses(kept, slot) {
+  const size = {};
+  for (const s of S.students) size[s.oldClass] = (size[s.oldClass] || 0) + 1;
+  const used = new Set(), pairs = [], alone = [];
+  const all = [...kept].map(([id, c]) => ({ s: S.students.find(x => x.id === id), c, at: slot.get(id) }));
+  const away = all.filter(k => k.at !== k.c).sort((a, b) => a.s.oldClass - b.s.oldClass || byNo(a.s, b.s));
+  const done = new Set();
+  for (const a of away) for (const b of away) {
+    if (done.has(a) || done.has(b) || a === b || a.s.gender !== b.s.gender || a.s.tags.includes(SPED) !== b.s.tags.includes(SPED)) continue;
+    if (a.c === b.at && b.c === a.at) done.add(a).add(b);
+  }
+  for (const k of away) {
+    if (done.has(k)) continue;
+    const p = S.students.filter(o => !kept.has(o.id) && !used.has(o.id) && o.gender === k.s.gender && o.newClass === k.c)
+      .map(o => ({ o, d: unlike(k.s, o, size) + (o.oldClass === k.s.oldClass ? 0 : 1e-6) }))
+      .sort((x, y) => x.d - y.d || x.o.oldClass - y.o.oldClass || byNo(x.o, y.o))[0];
+    if (p) { used.add(p.o.id); p.o.newClass = p.o.snakeClass = k.at; pairs.push([k.s, p.o]); } else alone.push(k.s);
+  }
+  for (const k of all) k.s.newClass = k.c;
+  return { pairs, alone };
+}
+// 규칙대로 놓는다. 순위·특이사항으로 학생을 옮기는 일은 교사가 한다. all 이 아니면 교사가 정한 반(고정 · 직접 옮김 · 받아온 반)은
+// 그대로 두고, 고정만 남기려면 all
+function runPlace(all) {
   if (!checkReady()) return;
-  // 처음 배치에서 옮긴 학생과, 반편성 결과 명단에서 진급반을 받아온 학생(처음 배치가 없음)
-  const moved = S.students.filter(s => !s.locked && s.newClass != null && s.newClass !== s.snakeClass).length;
-  if (moved && !confirm(`처음 배치에서 옮겼거나 결과 명단에서 반을 받아온 학생 ${moved}명이 있습니다.\n다시 배치하면 📌고정한 학생만 빼고 모두 규칙대로 다시 놓입니다. 계속할까요?`)) return;
-  pushHistory('반 배치');
+  const keep = s => validClass(s) && (s.locked || (!all && s.newClass !== s.snakeClass));
+  if (all) {
+    const moved = S.students.filter(isMoved).length;
+    if (moved && !confirm(`처음 배치에서 옮겼거나 결과 명단에서 반을 받아온 학생 ${moved}명도 규칙대로 다시 놓습니다(📌고정한 학생은 그대로). 계속할까요?`)) return;
+  }
+  pushHistory(all ? '옮긴 학생도 다시 배치' : '반 배치');
+  const kept = new Map(S.students.filter(keep).map(s => [s.id, s.newClass]));
   const owe = Object.fromEntries(GENDERS.map(g => [g, {}]));
   const N = S.settings.numClasses, zero = () => Array(N).fill(0);
   const cnt = Object.fromEntries([...GENDERS, 'all'].map(g => [g, zero()]));
-  const count = s => {
-    if (s.newClass == null || s.newClass >= N) return;
-    const n = s.tags.includes(SPED) ? 2 : 1;
-    cnt[s.gender][s.newClass] += n; cnt.all[s.newClass] += n;
-  };
-  const pinned = s => s.locked && s.newClass != null && s.newClass < N;
-  S.students.filter(pinned).forEach(count); // 📌고정한 학생은 처음부터 그 반에 센다
+  // 교사가 정한 학생은 처음 배치 기록(snakeClass)을 그대로 둔다. 그래서 다음에 다시 배치해도 계속 ‘옮긴 학생 · 받아온 반’으로 남는다
+  const slot = new Map();
   const place = (s, c) => {
-    const fixed = pinned(s);
-    s.snakeClass = c;
-    if (!s.locked || s.newClass == null) s.newClass = s.snakeClass;
-    if (!fixed) count(s);
+    if (kept.has(s.id)) slot.set(s.id, c); else s.snakeClass = s.newClass = c;
+    const n = s.tags.includes(SPED) ? 2 : 1;
+    cnt[s.gender][c] += n; cnt.all[c] += n;
   };
   for (const cls of oldClasses()) for (const g of GENDERS) placeGroup(cls, g, owe[g], cnt, place);
-  S.lastMsg = `배치 완료 (${S.settings.placeBy === 'learn' ? '성적순' : '번호순'}). 현재 반마다 시작 반을 한 칸씩 밀었습니다. 한 바퀴를 못 채우고 남는 학생은 그 성별 정원이 적은 반부터 넣어 반 인원을 고르게 했습니다.${S.students.some(s => s.tags.includes(SPED)) ? ' 특수학생은 2명으로 세어, 그 학생이 들어간 반은 같은 성별의 다음 차례를 한 번 건너뛰었습니다(남녀 정원을 고르게).' : ''} 순위 때문에 자동으로 옮긴 학생은 없습니다.`;
+  const { pairs, alone } = keepTeacherClasses(kept, slot);
+  const names = list => list.slice(0, 6).join(', ') + (list.length > 6 ? ` 외 ${list.length - 6}쌍` : '');
+  S.lastMsg = `배치 완료 (${S.settings.placeBy === 'learn' ? '성적순' : '번호순'}). 현재 반마다 시작 반을 한 칸씩 밀었습니다. 한 바퀴를 못 채우고 남는 학생은 그 성별 정원이 적은 반부터 넣어 반 인원을 고르게 했습니다.${S.students.some(s => s.tags.includes(SPED)) ? ' 특수학생은 2명으로 세어, 그 학생이 들어간 반은 같은 성별의 다음 차례를 한 번 건너뛰었습니다(남녀 정원을 고르게).' : ''}`
+    + (kept.size ? ` 📌고정 · 직접 옮김 · 받아온 반 ${kept.size}명은 그대로 두었습니다.` : '')
+    + (pairs.length ? ` 그 반에 있던 같은 성별 학생 가운데 생활지도곤란도 · 성적이 가장 비슷한 학생 ${pairs.length}명을 대신 맞바꿨습니다: ${names(pairs.map(([k, p]) => `${k.name} ↔ ${p.name}`))}.` : '')
+    + (alone.length ? ` 맞바꿀 학생이 없어 그 반만 인원이 늘어난 학생: ${alone.map(s => s.name).join(', ')}.` : '')
+    + ' 순위 때문에 자동으로 옮긴 학생은 없습니다.';
   toast('배치를 마쳤습니다');
   commit();
 }
@@ -1644,6 +1690,7 @@ function renderBoard() {
   if (!S.students.length) { el.innerHTML = `<div class="panel"><div class="empty"><b>먼저 1단계에서 명단을 올려 주세요</b></div></div>`; return; }
   const set = S.settings, N = set.numClasses, cl = classList();
   const assigned = S.students.some(s => s.newClass != null);
+  const movedN = S.students.filter(isMoved).length, pinnedN = S.students.filter(s => s.locked && validClass(s)).length;
   const bad = badIds(), tot = totals();
   const sorter = {
     name: byName,
@@ -1697,7 +1744,9 @@ function renderBoard() {
         <div class="row">
           <label>학생 순서<select data-set="placeBy">${sel([['number', '번호순'], ['learn', '성적순']], set.placeBy)}</select></label>
           <button class="primary" data-act="place">${assigned ? '다시 배치하기' : '배치하기'}</button>
+          ${movedN ? `<button data-act="place-all" title="직접 옮긴 학생과 받아온 반도 규칙대로 다시 놓습니다(📌고정한 학생은 그대로)">옮긴 학생도 다시 배치</button>` : ''}
         </div>
+        ${movedN ? `<div class="hint" style="margin:0">‘다시 배치하기’는 📌고정하거나 직접 옮긴 학생 · 결과 명단에서 받아온 반(${movedN + pinnedN}명)을 그대로 둡니다. 그 대신 그 반에 있던 같은 성별 학생 가운데 생활지도곤란도 · 성적이 가장 비슷한 학생을 맞바꿔 반 인원을 맞춥니다.</div>` : ''}
         <div class="hint" style="margin:0">위는 현재 반마다 남·여 첫 번째 학생이 가는 반입니다. 다음 학생부터 한 반씩 옮겨 가고, ${N}개 반을 다 돌면 거꾸로 돌아옵니다(ㄹ자). 한 바퀴를 못 채우고 남는 학생은 그 바퀴의 남은 반 가운데 그 성별 정원이 적은 반(같으면 전체 정원이 적은 반)에 들어가 반 인원이 고르게 됩니다.</div>
       </div>
       <div class="step"><b>② 순위·특이사항</b>
@@ -1880,7 +1929,7 @@ function openStudent(id) {
       <div class="lbl">이전 학적<span style="font-weight:400;color:var(--ink)">${S.settings.curGrade}학년 ${s.oldClass}반 ${s.oldNo}번 · ${s.gender}</span></div>
       <div class="lbl">순위 (${s.oldClass}반 전체)<span style="font-weight:400;color:var(--ink)">성적 ${fmtRank(s.learnRank)}${rk[s.id] ? ` (${s.gender}학생 중 ${rk[s.id]}위)` : ''} · 생활지도곤란도 ${fmtRank(s.diffRank)} · 합산 <b class="tot">${fmtTotal(totals()[s.id])}</b></span></div>
       <label>진급반<select data-stu="${s.id}" data-sf="newClass">${sel([['', '미배정'], ...classList().map(c => [c, className(c) + '반'])], s.newClass == null ? '' : s.newClass)}</select></label>
-      <label>다시 배치할 때<select data-stu="${s.id}" data-sf="locked">${sel([[false, '옮겨도 됨'], [true, '📌 이 반에 고정']], s.locked)}</select></label>
+      <label>다시 배치할 때<select data-stu="${s.id}" data-sf="locked">${sel([[false, '규칙대로 (직접 옮겼으면 그대로)'], [true, '📌 이 반에 고정 (언제나 그대로)']], s.locked)}</select></label>
     </div>
     <div class="lbl" style="margin-bottom:12px">특이사항 (눌러서 켜고 끄기 · 특수학급은 정원 2명으로 셈)${tagToggle(s).replace('class="tagtoggle"', 'class="tagtoggle" style="justify-content:flex-start"')}
       ${s.memo || s.nation ? `<span style="font-weight:400;color:var(--ink)">${esc([s.nation && `국적 ${s.nation}`, s.memo].filter(Boolean).join(' · '))}</span>` : ''}</div>
@@ -1973,6 +2022,7 @@ document.addEventListener('click', e => {
       commit(); return;
     }
     case 'place': runPlace(); return;
+    case 'place-all': runPlace(true); return;
     case 'undo': undo(); return;
     case 'relations': openRelations(); return;
     case 'add-rel': {

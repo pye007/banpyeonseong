@@ -71,6 +71,51 @@ load(make(Array(4).fill([13, 12])), { settings: { numClasses: 5 } }); // 예전�
 app.runPlace();
 assert.deepStrictEqual(countBy(5, () => true), [20, 20, 20, 20, 20]);
 
+// 1-3) 다시 배치해도 📌고정 · 직접 옮긴 학생은 그 반에 그대로 둔다. 그만큼 그 반에 규칙대로 들어간 같은 성별 학생 가운데
+// 생활지도곤란도 · 성적이 가장 비슷한 학생이 그 학생의 규칙 자리로 간다(아무나와 바꾸지 않는다)
+{
+  // 반마다 남 6 · 여 6: 번호가 같으면 성적 · 곤란도 순위가 같다
+  load(make(Array(4).fill([6, 6])).map(s => ({ ...s, learnRank: s.oldNo, diffRank: 13 - s.oldNo })), { settings: { numClasses: 4 } });
+  app.runPlace();
+  const rule = Object.fromEntries(app.S.students.map(s => [s.id, s.newClass]));
+  const get = id => app.S.students.find(s => s.id === id);
+  const sizes = () => [countBy(4, s => s.gender === '남'), countBy(4, s => s.gender === '여')];
+  const before = sizes(), ids = ['1남1', '2남1', '1남3', '1남4', '4여2', '3여2'];
+  assert.deepStrictEqual(ids.map(at), ['가', '나', '다', '라', '나', '가']);
+  get('1남1').newClass = 1; // 교사가 가반 → 나반으로 옮김. 나반의 2남1이 번호 · 순위가 같다
+  [get('1남3').newClass, get('1남4').newClass] = [3, 2]; // 교사가 맞바꾼 두 학생(다반 ↔ 라반): 따로 바꿀 학생이 없다
+  Object.assign(get('4여2'), { locked: true, newClass: 0 }); // 📌가반에 고정. 가반의 3여2가 번호 · 순위가 같다
+  confirmed.length = 0;
+  app.runPlace();
+  assert.strictEqual(confirmed.length, 0, '그대로 두니 묻지 않는다');
+  assert.deepStrictEqual(ids.map(at), ['나', '가', '라', '다', '가', '나']);
+  assert.deepStrictEqual(app.S.students.filter(s => s.newClass !== rule[s.id]).map(s => s.id).sort(), [...ids].sort(), '다른 학생은 그대로');
+  assert.deepStrictEqual(sizes(), before, '반마다 남녀 인원도 그대로');
+  assert(/4명은 그대로 두었습니다/.test(app.S.lastMsg) && /가짜1남1 ↔ 가짜2남1, 가짜4여2 ↔ 가짜3여2\./.test(app.S.lastMsg), app.S.lastMsg);
+  // 한 번 더 눌러도 같다(맞바꾼 학생은 ‘직접 옮긴 학생’으로 치지 않는다)
+  const once = app.S.students.map(s => s.newClass).join();
+  app.runPlace();
+  assert.strictEqual(app.S.students.map(s => s.newClass).join(), once);
+  // ‘옮긴 학생도 다시 배치’: 먼저 묻고, 📌고정한 학생만 남기고 규칙대로
+  app.runPlace(true);
+  assert(/받아온 학생 3명도 규칙대로/.test(confirmed[0]), confirmed[0]);
+  assert.deepStrictEqual(ids.map(at), ['가', '나', '다', '라', '가', '나']);
+}
+{
+  // 곤란도(60)가 성적(40)보다 무겁다. 2학급: 규칙대로면 나반 남학생은 1남2 · 2남1 · 2남4.
+  // 1남1(성적 1위 · 곤란 마지막)을 나반으로 옮기면, 곤란도만 같은 학생이 성적만 같은 학생보다 먼저 맞바뀐다
+  const rk = { '1남1': [1, 2], '1남2': [2, 1], '2남2': [2, 2], '2남3': [3, 3] };
+  for (const [diffOnly, learnOnly] of [['2남1', '2남4'], ['2남4', '2남1']]) {
+    Object.assign(rk, { [diffOnly]: [4, 4], [learnOnly]: [1, 1] }); // 2반 4명 중 [성적, 곤란]: 4위 · 4위(곤란 마지막) / 1위 · 1위(성적 1위)
+    load(make([[2, 0], [4, 0]]).map(s => ({ ...s, learnRank: rk[s.id][0], diffRank: rk[s.id][1] })), { settings: { numClasses: 2 } });
+    app.runPlace();
+    assert.deepStrictEqual(['1남1', '1남2', '2남1', '2남2', '2남3', '2남4'].map(at), ['가', '나', '나', '가', '가', '나']);
+    app.S.students.find(s => s.id === '1남1').newClass = 1;
+    app.runPlace();
+    assert.deepStrictEqual([at('1남1'), at(diffOnly), at(learnOnly)], ['나', '가', '나'], `${diffOnly}(곤란도가 같음)가 가반으로`);
+  }
+}
+
 // 3) 누르는 순서대로 순위: 지우면 그 순위가 비고, 다음에 누른 학생이 그 자리에 들어간다
 load(make([[14, 12]]));
 const click = i => { const s = app.S.students[i]; s.learnRank = s.learnRank == null ? app.nextRank(1, 'learnRank') : null; return s.learnRank; };
@@ -265,9 +310,13 @@ for (const t of [...app.form1Blocks(1), ...app.form2Blocks(0), ...app.form3Block
   app.S.students.push(...four().map(s => ({ ...s, id: s.id + 'x', oldNo: 1, newClass: null, tags: [] })));
   await app.importFiles([sent]);
   assert.deepStrictEqual(four().map(key).sort(), want);
-  // 다시 배치하면 받아온 반이 바뀐다고 먼저 묻는다
+  // 다시 배치해도 받아온 반은 그대로이고 묻지 않는다. 내 반(1반) 학생이 둘레를 채운다
   confirmed.length = 0;
   app.runPlace();
-  assert(/결과 명단에서 반을 받아온 학생 25명/.test(confirmed[0]), confirmed[0]);
+  assert.deepStrictEqual([four().map(key).sort(), confirmed.length], [want, 0]);
+  // ‘옮긴 학생도 다시 배치’는 먼저 묻고, 받아온 반도 규칙대로 놓는다
+  app.runPlace(true);
+  assert(/받아온 학생 25명도 규칙대로/.test(confirmed[0]), confirmed[0]);
+  assert(app.S.students.every(s => s.newClass === s.snakeClass));
   console.log('모두 통과');
 })().catch(e => { console.error(e); process.exit(1); });
