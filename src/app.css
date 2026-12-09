@@ -295,3 +295,22 @@ table.dt td.db { font-weight: 700; }
 .b-auto { background: #eef1f5; color: var(--muted); }
 .pct-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 400; color: var(--ink); }
 .pct-row input { width: 72px; }
+
+/* 명단 양식 미리 보기: 특이사항 ○ 칸 */
+.th-tick { background: #ffe699; }
+.t td.c { text-align: center; }
+.plus.minus { color: #b45309; }
+/* 쌍둥이 칸 */
+.twins { display: flex; flex-direction: column; gap: 6px; }
+.twin { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid var(--line2); border-radius: 8px; }
+.twin .seg { margin-bottom: 0; }
+.twin .who { flex: 1; min-width: 260px; }
+.twin select { max-width: 220px; }
+
+/* 접어 둔 설명 */
+[hidden] { display: none !important; }
+.help-btn { padding: 2px 8px; font-size: 12px; border-radius: 999px; color: var(--muted); background: transparent; border: 1px solid var(--line2); font-weight: 600; }
+.help-btn.on { color: #fff; background: var(--ink); border-color: var(--ink); }
+.help-box { background: #f7f8fa; border-radius: 8px; padding: 8px 10px; }
+.step-h { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.step-h b { font-size: 14px; }

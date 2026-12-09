@@ -3,10 +3,11 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 const XLSX = require('../src/lib/xlsx.full.min.js');
+global.JSZip = require('../src/lib/jszip.min.js'); // 명단 양식 꾸미기
 const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
 const body = src.slice(0, src.indexOf('// ================= 시작 =================')) + `
 ;render = () => {}; toast = m => { last = m; }; persist = () => {}; let last = '';
-return { adoptState, runPlace, runBalance, balanceSums, isBalanced, spedIn, pct, undo, BAL_GAP, exportResult, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, form3Blocks, newRoster, totalRanks, get S() { return S; }, get last() { return last; } };`;
+return { adoptState, runPlace, runBalance, balanceSums, isBalanced, spedIn, pct, undo, BAL_GAP, exportResult, className, classNo, plus, genderRanks, importFiles, totals, warnings, seats, nextRank, setRank, leaveClass, makeSample, form1Blocks, form2Blocks, form3Blocks, newRoster, totalRanks, downloadTemplate, exportClass, twinPairs, setTwin, seats, get S() { return S; }, get last() { return last; } };`;
 const any = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : any), apply: () => any, set: () => true });
 const asked = [], confirmed = [];
 let saved = null; // 내려받은 파일
@@ -329,8 +330,9 @@ for (const t of [...app.form1Blocks(1), ...app.form2Blocks(0), ...app.form3Block
   app.runPlace();
   assert.deepStrictEqual([four().map(key).sort(), confirmed.length], [want, 0]);
   assert([() => true, s => s.gender === '남', s => s.gender === '여'].every(f => spread(countBy(7, f)) <= 1), `반별 인원 ${countBy(7, () => true)}`);
-  // 받아온 4반은 라반에 2명뿐(담임이 한 명을 옮김)이라, 반 인원을 7 ~ 8명으로 맞추려면 1반이 라반에 5명 → 1반은 2명 차이까지
-  assert.deepStrictEqual([countBy(7, s => s.oldClass === 4)[3], spread(countBy(7, s => s.oldClass === 1))], [2, 2], `1반 아이들 ${countBy(7, s => s.oldClass === 1)}`);
+  // 받아온 4반은 담임이 한 명(전출예정)을 옮겨 진급반마다 고르지 않다. 그래도 반 인원(전출예정은 뺌)은 1명 차이 안이고, 1반 아이들은 2명 차이까지
+  const stay = f => countBy(7, s => f(s) && !s.tags.includes('전출예정'));
+  assert(spread(stay(() => true)) <= 1 && spread(countBy(7, s => s.oldClass === 1)) <= 2, `반 인원 ${stay(() => true)} · 1반 아이들 ${countBy(7, s => s.oldClass === 1)}`);
   // ‘옮긴 학생도 다시 배치’는 먼저 묻고, 받아온 반도 규칙대로 놓는다
   app.runPlace(true);
   assert(/받아온 학생 25명도 규칙대로/.test(confirmed[0]), confirmed[0]);
@@ -458,6 +460,138 @@ for (const t of [...app.form1Blocks(1), ...app.form2Blocks(0), ...app.form3Block
     const b = app.balanceSums(), gap = x => { const a = x.sum.map((v, c) => v / x.n[c]); return Math.max(...a) - Math.min(...a); };
     assert(b.ser.filter(x => x.k === 'learnRank').every(x => gap(x) <= app.BAL_GAP), '성적은 맞춘다');
     assert(app.isBalanced(b));
+  }
+  // 16) 비율이 0% 인 쪽 순위는 넣지 않아도 된다: 합산 점수 · 총점 순위 · 균형 맞추기 · ‘다 넣음’이 그대로 된다.
+  // 성적순으로 배치했는데 성적이 없으면 확인할 점에 알린다
+  {
+    const { students } = app.makeSample();
+    students.forEach(s => { s.learnRank = null; }); // 성적은 넣지 않음
+    app.adoptState({ v: 3, students, settings: { numClasses: 4, learnPct: 0 } });
+    const one = app.S.students.filter(s => s.oldClass === 1), n = one.length, top = one.find(s => s.diffRank === n);
+    assert(one.every(s => app.totals()[s.id] != null), '곤란도만으로 합산 점수');
+    assert.deepStrictEqual([app.totals()[top.id], app.totalRanks()[top.id]], [100, 1], '지도가 가장 쉬운 학생이 100점 · 총점 1위');
+    app.runPlace();
+    assert.deepStrictEqual(app.warnings().filter(w => /성적순/.test(w.t)), [], '번호순이면 알리지 않음');
+    app.runBalance();
+    assert(/학생 \d+쌍/.test(app.S.lastMsg) && !/성적\(/.test(app.S.lastMsg), app.S.lastMsg);
+    assert(app.isBalanced(app.balanceSums()));
+    app.S.settings.placeBy = 'learn';
+    app.runPlace(true);
+    assert(app.warnings().some(w => /성적순.*성적 순위가 없는 학생이 100명.*번호순/.test(w.t)), JSON.stringify(app.warnings()));
+    app.S.settings.learnPct = 40;
+    assert(app.S.students.every(s => app.totals()[s.id] == null), '40 : 60 이면 성적도 있어야 한다');
+  }
+  // 17) 명단 양식 · 학급 자료: 특이사항은 칸마다 ○(고르기 목록), 올리면 그대로 체크된다
+  {
+    const JSZip = require('../src/lib/jszip.min.js');
+    await app.downloadTemplate();
+    assert.strictEqual(saved.name, '반편성 명단 양식.xlsx');
+    const tpl = XLSX.read(await saved.blob.arrayBuffer(), { type: 'array' });
+    const head = XLSX.utils.sheet_to_json(tpl.Sheets[tpl.SheetNames[0]], { header: 1 })[0];
+    assert.deepStrictEqual(head.slice(6, 12), ['생활지도 곤란', '학습부진', '특수학급', '쌍둥이', '다문화', '전출예정']);
+    const zip = await JSZip.loadAsync(await saved.blob.arrayBuffer());
+    const sheet = await zip.file('xl/worksheets/sheet1.xml').async('string');
+    assert(/<dataValidation [^>]*sqref="G2:G301 H2:H301 I2:I301 J2:J301 K2:K301 L2:L301"><formula1>"○"<\/formula1>/.test(sheet), '특이사항 ○ 고르기 목록');
+    assert(/sqref="D2:D301"><formula1>"남,여"/.test(sheet) && /state="frozen"/.test(sheet) && /<c r="G1" s="\d+"/.test(sheet), '성별 목록 · 제목 고정 · 꾸밈');
+    assert(/<\/sheetData><dataValidations count="2">/.test(sheet), '자리(엑셀이 여는 차례)');
+
+    // 학급 자료 내보내기 → 다시 올리면 특이사항 · 국적 · 메모가 그대로
+    const sample = app.makeSample().students;
+    app.adoptState({ v: 3, students: sample.filter(s => s.oldClass === 2), settings: { numClasses: 4 } });
+    const key = s => [s.oldNo, s.name, s.gender, s.learnRank, s.diffRank, s.tags.join('·'), s.nation, s.memo].join('/');
+    Object.assign(app.S.students[0], { tags: ['학습부진', '쌍둥이', '다문화'], nation: '베트남', memo: '수줍음, 조용함' }); // 여러 개 · 국적 · 쉼표 메모
+    const want = app.S.students.map(key).sort();
+    await app.exportClass(2);
+    const out = XLSX.read(await saved.blob.arrayBuffer(), { type: 'array' });
+    const rows = XLSX.utils.sheet_to_json(out.Sheets['2반'], { header: 1 });
+    assert(rows.slice(1).some(r => r.slice(6, 12).filter(v => v === '○').length > 1), '○ 로 적힘');
+    const back = { name: saved.name, arrayBuffer: () => saved.blob.arrayBuffer() };
+    app.adoptState({ v: 3, settings: { numClasses: 4 } });
+    await app.importFiles([back]);
+    assert.deepStrictEqual(app.S.students.map(key).sort(), want);
+
+    // 선생님이 손으로 채운 칸: ○ · o · V · 엑셀 확인란(TRUE) · 1 은 해당, X · 아니오 · FALSE · 0 · 빈칸은 아님,
+    // 다문화 칸의 국적, 예전 ‘특이사항’ 글 칸과 함께
+    const hand = [['반', '번호', '이름', '성별', '생활지도 곤란', '학습부진', '특수학급', '쌍둥이', '다문화', '전출예정', '특이사항', '메모(특이사항 내용)'],
+      [3, 1, '가짜가', '남', '○', 'o', '', 'X', '', '', '', ''],
+      [3, 2, '가짜나', '여', 'V', true, false, 0, '베트남', '아니오', '', '조용함'],
+      [3, 3, '가짜다', '남', '', '', 1, '', '○', '', '쌍둥이, 수줍음', ''],
+      [3, 4, '가짜라', '여', '', '', '', '', '', '', '', '']];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(hand), '3반');
+    app.adoptState({ v: 3, settings: { numClasses: 4 } });
+    await app.importFiles([{ name: '3반.xlsx', arrayBuffer: async () => XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) }]);
+    assert.deepStrictEqual(app.S.students.map(s => [s.name, s.tags.join('·'), s.nation, s.memo]), [
+      ['가짜가', '생활지도·학습부진', '', ''],
+      ['가짜나', '생활지도·학습부진·다문화', '베트남', '조용함'],
+      ['가짜다', '특수학급·쌍둥이·다문화', '', '수줍음'],
+      ['가짜라', '', '', ''],
+    ]);
+    console.log('특이사항 ○ 칸 읽기 · 양식 꾸미기 확인');
+  }
+  // 18) 전출예정 학생은 반 인원(정원)에서 뺀다: 남는 학생으로 반 인원 · 남녀가 고르고, 전출예정 학생도 반마다 고르게 나뉘며,
+  // 다시 배치해도 그대로. 교사가 전출예정 학생을 옮겨도 다른 학생을 맞바꾸지 않는다. 서식2 · 서식3 · 확인할 점도 빼고 센다
+  {
+    const out = ['1남1', '1남2', '2여3', '3남5', '3여1', '5남7', '6여2', '6여3', '7남13'];
+    const st = make(Array(7).fill([13, 12]));
+    st.forEach(s => { s.tags = out.includes(s.id) ? ['전출예정'] : []; });
+    load(st, { settings: { numClasses: 7 } });
+    app.runPlace();
+    const gone = s => s.tags.includes('전출예정'), stay = f => countBy(7, s => !gone(s) && f(s));
+    assert([() => true, s => s.gender === '남', s => s.gender === '여'].every(f => spread(stay(f)) <= 1), `남는 학생 ${stay(() => true)}`);
+    assert(spread(countBy(7, gone)) <= 1, `전출예정 ${countBy(7, gone)}`);
+    assert(app.S.students.every(s => s.newClass === s.snakeClass) && /전출예정 학생 9명은 곧 떠나므로/.test(app.S.lastMsg), app.S.lastMsg);
+    const before = app.S.students.map(s => s.newClass);
+    app.runPlace();
+    assert.deepStrictEqual(app.S.students.map(s => s.newClass), before);
+    const lv = app.S.students.find(s => s.id === '3남5');
+    lv.newClass = (lv.newClass + 1) % 7;
+    const want = app.S.students.map(s => s.newClass);
+    app.runPlace();
+    assert.deepStrictEqual(app.S.students.map(s => s.newClass), want, '전출예정 학생만 옮겨지고 맞바꾼 학생이 없다');
+    const head = app.form2Blocks(lv.newClass)[2].rows[0].cells[1].text, ro = app.newRoster(lv.newClass);
+    assert(head.includes(`계:${ro.filter(r => !gone(r.s)).length}명`) && new RegExp(`전출예정 ${ro.filter(r => gone(r.s)).length}명`).test(head), head);
+    const f3 = app.form3Blocks();
+    assert.strictEqual(f3.find(b => b.t === 'table' && b.rows[0].cells[1] && /학년도/.test(b.rows[0].cells[1].text)).rows[3].cells.slice(-1)[0].text, 175 - 9);
+    assert(f3.some(b => b.t === 'p' && /전출예정 학생 9명은 인원/.test(b.text)));
+    assert(!app.warnings().some(w => /반별 인원 차이|학생 수가 반마다/.test(w.t)), JSON.stringify(app.warnings()));
+    console.log('전출예정 9명: 남는 학생', stay(() => true).join(' '), '· 전출예정', countBy(7, gone).join(' '));
+  }
+
+  // 19) 쌍둥이: 메모 · 같은 성으로 짝을 찾고, 다른 반 / 같은 반을 누르면 관계가 정해지며 지금 배치도 맞춘다(정원 그대로).
+  // 배치하기도 관계를 지키고(규칙 자리로 쳐서 다시 배치해도 같음), 짝을 고른 학생에는 쌍둥이 표시가 붙는다
+  {
+    const { students, twins } = app.makeSample();
+    app.adoptState({ v: 3, students, settings: { numClasses: 4 } });
+    let tp = app.twinPairs();
+    assert.deepStrictEqual([tp.pairs.length, tp.alone.length, tp.pairs[0].r], [1, 0, null]);
+    app.runPlace();
+    const [a, b] = twins.map(id => app.S.students.find(s => s.id === id));
+    const seatMap = () => JSON.stringify([0, 1, 2, 3].map(c => ['남', '여'].map(g => app.seats(app.S.students.filter(s => s.newClass === c && s.gender === g)))));
+    const seats0 = seatMap();
+    for (const type of ['together', 'apart', 'together']) {
+      app.setTwin(a.id, b.id, type);
+      assert.strictEqual(a.newClass === b.newClass, type === 'together', `${type}: ${app.S.lastMsg}`);
+      assert.strictEqual(seatMap(), seats0, '반 · 남녀 정원 그대로');
+    }
+    assert.deepStrictEqual(app.S.relations.map(r => r.type), ['together']);
+    app.runPlace(true); // 옮긴 학생도 규칙대로: 관계는 배치가 지킨다
+    assert(a.newClass === b.newClass && app.S.students.every(s => s.newClass === s.snakeClass), app.S.lastMsg);
+    const placed = app.S.students.map(s => s.newClass);
+    app.runPlace();
+    assert.deepStrictEqual(app.S.students.map(s => s.newClass), placed);
+    app.setTwin(a.id, b.id, '');
+    assert.deepStrictEqual([app.S.relations.length, app.twinPairs().pairs.length], [0, 1]);
+    // 짝을 못 찾은 쌍둥이: 짝을 고르면 짝에도 쌍둥이 표시가 붙고 한 쌍이 된다
+    const c = app.S.students.find(s => s.oldClass === 3 && !s.name.startsWith(a.name[0]));
+    const d = app.S.students.find(s => s.oldClass === 4 && s.gender !== c.gender && !s.name.startsWith(a.name[0]) && !s.name.startsWith(c.name[0]));
+    c.tags.push('쌍둥이');
+    tp = app.twinPairs();
+    assert.deepStrictEqual([tp.pairs.length, tp.alone.map(s => s.name)], [1, [c.name]]);
+    app.setTwin(c.id, d.id, 'apart');
+    tp = app.twinPairs();
+    assert(d.tags.includes('쌍둥이') && tp.pairs.length === 2 && !tp.alone.length && c.newClass !== d.newClass);
+    console.log('쌍둥이 짝 · 다른 반 / 같은 반 확인');
   }
   console.log('모두 통과');
 })().catch(e => { console.error(e); process.exit(1); });

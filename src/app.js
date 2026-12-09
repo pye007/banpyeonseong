@@ -12,12 +12,18 @@ const TAGS = [
   { key: '전출예정', label: '전출예정', short: '전', cls: 't-move' },
 ];
 const TAG = Object.fromEntries(TAGS.map(t => [t.key, t]));
-const BAL_TAGS = ['생활지도', '학습부진', '특수학급', '다문화', '전출예정'];
-// 학급 정원을 셀 때 특수학생(특수학급 표시)은 1명을 더해 2명으로 센다
-const SPED = '특수학급';
-const seats = list => list.reduce((n, s) => n + (s.tags.includes(SPED) ? 2 : 1), 0);
-// 더해진 1명은 그 특수학생의 성별 쪽에 붙인다: 남 11+1 처럼 보여 준다
-const plusSped = list => { const k = seats(list) - list.length; return k ? `<small class="plus" title="특수학생은 2명으로 셉니다">+${k}</small>` : ''; };
+const BAL_TAGS = TAGS.map(t => t.key); // 반별 균형 표에 세어 보이는 특이사항
+// 학급 정원을 셀 때 특수학생(특수학급 표시)은 1명을 더해 2명으로, 전출예정 학생은 곧 떠나 없는 인원이 되므로 0명으로 센다
+const SPED = '특수학급', LEAVE = '전출예정';
+const leaving = s => s.tags.includes(LEAVE);
+const seatOf = s => (leaving(s) ? 0 : s.tags.includes(SPED) ? 2 : 1);
+const seats = list => list.reduce((n, s) => n + seatOf(s), 0);
+const seatNote = (list = S.students) => [list.some(s => seatOf(s) === 2) && '특수학생은 2명', list.some(leaving) && '전출예정 학생은 0명(인원에서 뺌)'].filter(Boolean).join(', ') + '으로 셉니다';
+// 더하고 뺀 인원은 그 학생의 성별 쪽에 붙인다: 남 11+1 · 여 12−1 처럼 보여 준다
+const plusSped = list => {
+  const up = list.filter(s => seatOf(s) === 2).length, down = list.filter(leaving).length;
+  return (up ? `<small class="plus" title="특수학생은 2명으로 셉니다">+${up}</small>` : '') + (down ? `<small class="plus minus" title="전출예정 학생은 인원에서 뺍니다">−${down}</small>` : '');
+};
 const GENDERS = ['남', '여'];
 // 반 전체(남녀 함께) 순위. score 는 엑셀이나 예전 작업에 점수로 적힌 것을 순위로 바꿀 때만 쓴다
 const RANKS = [
@@ -138,7 +144,10 @@ function genderRanks() {
 }
 const mean = vals => { const a = vals.filter(v => v != null); return a.length ? a.reduce((x, v) => x + v, 0) / a.length : null; };
 const avgOf = (list, k) => mean(list.map(s => s[k]));
-const hasRanks = s => RANKS.every(r => s[r.key] != null);
+// 넣어야 하는 순위: 합산 점수 비율이 0% 인 쪽은 넣지 않아도 된다(넣으면 카드에 보이기만 한다)
+const rankWeight = r => (r.key === 'learnRank' ? pct().learn : pct().diff);
+const needRanks = () => RANKS.filter(r => rankWeight(r) > 0);
+const hasRanks = s => needRanks().every(r => s[r.key] != null);
 // 합산 점수(100점 만점). 성적은 1위가 성적 비율만큼(기본 40점) → 마지막 0점, 곤란도는 1위(가장 어려움) 0점 → 마지막이 곤란도 비율만큼(기본 60점)이고 사이는 고르게 나눈다.
 // 높을수록 상위. 둘 다 매긴 학생만 있다
 function totals() {
@@ -146,20 +155,20 @@ function totals() {
   for (const cls of oldClasses()) {
     const list = inClass(cls), n = list.length;
     const { learn, diff } = pct();
-    for (const s of list) if (hasRanks(s)) m[s.id] = Math.round((learn * (n - s.learnRank) + diff * (s.diffRank - 1)) / Math.max(1, n - 1));
+    for (const s of list) if (hasRanks(s)) m[s.id] = Math.round(((learn ? learn * (n - s.learnRank) : 0) + (diff ? diff * (s.diffRank - 1) : 0)) / Math.max(1, n - 1));
   }
   return m;
 }
 const fmtTotal = v => v == null ? '–' : fmtAvg(v) + '점';
 // 서식1의 총점 순위: 반 전체(남녀 함께)에서 합산 점수가 높은 차례로 1위부터. 같으면 성적 순위, 번호 차례.
-// 성적·곤란도 순위를 둘 다 매긴 학생만 있다
+// 넣어야 하는 순위(비율이 0% 가 아닌 쪽)를 다 매긴 학생만 있다
 function totalRanks() {
   const m = {};
   for (const cls of oldClasses()) {
     const list = inClass(cls), n = list.length;
     const { learn, diff } = pct();
-    const raw = s => learn * (n - s.learnRank) + diff * (s.diffRank - 1); // 합산 점수 × (n − 1), 반 안에서 견주기만 한다
-    list.filter(hasRanks).sort((a, b) => raw(b) - raw(a) || a.learnRank - b.learnRank || byNo(a, b)).forEach((s, i) => { m[s.id] = i + 1; });
+    const raw = s => (learn ? learn * (n - s.learnRank) : 0) + (diff ? diff * (s.diffRank - 1) : 0); // 합산 점수 × (n − 1), 반 안에서 견주기만 한다
+    list.filter(hasRanks).sort((a, b) => raw(b) - raw(a) || byRank('learnRank')(a, b) || byNo(a, b)).forEach((s, i) => { m[s.id] = i + 1; });
   }
   return m;
 }
@@ -246,11 +255,22 @@ const COLS = [
   ['nation', /국적/],
   ['memo', /메모/],
 ];
+// 특이사항을 하나씩 나눈 칸(명단 양식의 ○ 고르기 칸). 제목이 이 이름 그대로일 때만
+const TAG_COLS = {
+  생활지도: /^(생활지도|생활지도곤란|지도곤란)$/,
+  학습부진: /^(학습)?부진$/,
+  특수학급: /^특수(학급|교육|교육대상)?$/,
+  쌍둥이: /^쌍(둥이|생아)$/,
+  다문화: /^다문화$/,
+  전출예정: /^전출(예정)?$/,
+};
 function mapHeader(row) {
   const map = {};
   row.forEach((cell, i) => {
     const h = String(cell == null ? '' : cell).replace(/\s|\(.*?\)/g, '');
     if (!h) return;
+    const tag = Object.keys(TAG_COLS).find(k => TAG_COLS[k].test(h));
+    if (tag) { map.tags = map.tags || {}; if (map.tags[tag] == null) map.tags[tag] = i; return; }
     for (const [key, re] of COLS) {
       if (map[key] != null) continue;
       if (key === 'oldClass' && /진급/.test(h)) continue;
@@ -297,6 +317,21 @@ function parseNote(text) {
   const memo = s.replace(/\s+/g, ' ').replace(/(\s*[,/·;]\s*)+/g, ', ').replace(/^[\s,]+|[\s,]+$/g, '');
   return { tags, nation, memo };
 }
+// 특이사항 칸: ○ · O · V · ✓ · 예 · 1 · TRUE(엑셀 확인란)처럼 무엇이든 적혀 있으면 해당, 비었거나 X · 아니오 · 0 · FALSE 면 아님.
+// 다문화 칸에 ○ 대신 국적(베트남)을 적으면 국적으로 넣는다
+const NO_MARK = /^(x|×|✕|✗|n|no|아니오|아니요|아님|없음|무|해당\s*없음|비해당|미해당|-|0|false)$/i;
+const YES_MARK = /^(○|◯|〇|o|●|◎|v|✓|✔|☑|y|yes|예|네|해당|있음|유|1|true)$/i;
+function tickedTags(r, cols) {
+  const tags = [];
+  let nation = '';
+  for (const [k, i] of Object.entries(cols || {})) {
+    const v = String(r[i] == null ? '' : r[i]).trim();
+    if (!v || NO_MARK.test(v)) continue;
+    tags.push(k);
+    if (k === '다문화' && !YES_MARK.test(v)) nation = v.replace(/^다문화\s*\(?\s*|\s*\)$/g, '');
+  }
+  return { tags, nation };
+}
 function rowsFromSheet(ws, sheetName, fileName) {
   if (sheetName === GUIDE_SHEET) return { students: [], skipped: true };
   const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
@@ -318,8 +353,8 @@ function rowsFromSheet(ws, sheetName, fileName) {
     const name = String(r[map.name] == null ? '' : r[map.name]).trim();
     if (!name || /^(이름|성명)$/.test(name)) continue;
     const get = k => (map[k] != null ? r[map[k]] : '');
-    const note = parseNote(get('note'));
-    const nation = String(get('nation') || '').trim() || note.nation;
+    const note = parseNote(get('note')), ticked = tickedTags(r, map.tags);
+    const nation = String(get('nation') || '').trim() || note.nation || ticked.nation;
     const oldClass = classNo(get('oldClass')) || guessCls;
     auto++;
     out.push(Object.assign({}, BLANK, {
@@ -332,7 +367,7 @@ function rowsFromSheet(ws, sheetName, fileName) {
       diffRank: readNum(get('diffRank')),
       learnScore: readNum(get('learnScore')),
       diffScore: readNum(get('diffScore')),
-      tags: note.tags,
+      tags: TAGS.map(x => x.key).filter(k => note.tags.includes(k) || ticked.tags.includes(k)),
       nation,
       memo: [note.memo, String(get('memo') || '').trim()].filter(Boolean).join(' / '),
       newClass: newClassNo(get('newClass')),
@@ -458,15 +493,55 @@ async function importFiles(fileList) {
 
 // ================= 엑셀 쓰기 =================
 const GUIDE_SHEET = '작성 안내';
-const TEMPLATE_HEAD = ['반', '번호', '이름', '성별', '성적순위', '생활지도곤란도순위', '특이사항', '메모(특이사항 내용)', '국적'];
-const TEMPLATE_W = [6, 6, 12, 6, 9, 18, 26, 28, 10];
+// 특이사항은 하나씩 칸을 나눠, 해당하면 ○ 를 고른다(엑셀 고르기 목록 ▼). 예전 양식의 ‘특이사항’ 글 칸도 그대로 읽는다
+const TICK = '○';
+const TEMPLATE_HEAD = ['반', '번호', '이름', '성별', '성적순위', '생활지도곤란도순위', ...TAGS.map(x => x.label), '국적', '메모(특이사항 내용)'];
+const TEMPLATE_W = [6, 6, 12, 6, 9, 18, 9, 9, 9, 8, 8, 9, 10, 32];
+const TEMPLATE_ROWS = 300; // 고르기 목록을 다는 줄 수
 function setCols(ws, widths) { ws['!cols'] = widths.map(w => ({ wch: w })); }
 function noteText(s, withMemo = true) {
   const t = TAGS.filter(t => s.tags.includes(t.key)).map(t => t.key === '다문화' && s.nation ? `다문화(${s.nation})` : t.key);
   if (withMemo && s.memo) t.push(s.memo);
   return t.join(', ');
 }
-function downloadTemplate() {
+// SheetJS 무료판은 칸 꾸미기 · 고르기 목록을 쓰지 못해, 만든 파일의 첫 시트를 고쳐 넣는다:
+// 제목 줄은 굵게 · 색 · 고정, 특이사항 칸은 노란 바탕에 ○ 고르기 목록, 성별 칸은 남 / 여 고르기 목록. 안 되면 꾸미지 않은 파일
+async function dressSheet(buf, head) {
+  const zip = await JSZip.loadAsync(buf);
+  const sp = 'xl/styles.xml', wp = 'xl/worksheets/sheet1.xml';
+  let st = await zip.file(sp).async('string'), ws = await zip.file(wp).async('string');
+  const grow = (tag, items) => {
+    let at = null;
+    st = st.replace(new RegExp(`<${tag}s count="(\\d+)">([\\s\\S]*?)</${tag}s>`), (m, n, inner) => { at = +n; return `<${tag}s count="${at + items.length}">${inner}${items.join('')}</${tag}s>`; });
+    if (at == null) throw new Error(tag);
+    return at;
+  };
+  const fill = c => `<fill><patternFill patternType="solid"><fgColor rgb="FF${c}"/><bgColor indexed="64"/></patternFill></fill>`;
+  const line = s => `<${s} style="thin"><color rgb="FFA6A6A6"/></${s}>`;
+  const bold = grow('font', ['<font><b/><sz val="11"/><color theme="1"/><name val="맑은 고딕"/><family val="2"/></font>']);
+  const fl = grow('fill', [fill('DDEBF7'), fill('FFE699'), fill('FFF9E5')]);
+  const bd = grow('border', [`<border>${['left', 'right', 'top', 'bottom'].map(line).join('')}<diagonal/></border>`]);
+  const mid = '<alignment horizontal="center" vertical="center" wrapText="1"/>';
+  const xf = grow('cellXf', [
+    `<xf numFmtId="0" fontId="${bold}" fillId="${fl}" borderId="${bd}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">${mid}</xf>`,
+    `<xf numFmtId="0" fontId="${bold}" fillId="${fl + 1}" borderId="${bd}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">${mid}</xf>`,
+    `<xf numFmtId="0" fontId="0" fillId="${fl + 2}" borderId="0" xfId="0" applyFill="1" applyAlignment="1"><alignment horizontal="center"/></xf>`,
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center"/></xf>',
+  ]);
+  const ticks = head.map((h, i) => (TAGS.some(x => x.label === h) ? i : -1)).filter(i => i >= 0);
+  const sex = head.indexOf('성별'), col = i => XLSX.utils.encode_col(i), N = TEMPLATE_ROWS + 1;
+  ws = ws.replace(/<row r="1"([^>]*)>([\s\S]*?)<\/row>/, (m, a, cells) => `<row r="1" ht="34" customHeight="1"${a}>${cells.replace(/<c r="([A-Z]+)1"/g, (c, l) => `<c r="${l}1" s="${xf + (ticks.includes(XLSX.utils.decode_col(l)) ? 1 : 0)}"`)}</row>`);
+  ws = ws.replace(/<col min="(\d+)" max="\1"([^>]*?)\/>/g, (m, n, a) => { const i = n - 1; return ticks.includes(i) ? `<col min="${n}" max="${n}"${a} style="${xf + 2}"/>` : i === sex ? `<col min="${n}" max="${n}"${a} style="${xf + 3}"/>` : m; });
+  ws = ws.replace('<sheetView workbookViewId="0"/>', '<sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView>');
+  const dv = [];
+  if (sex >= 0) dv.push(`<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="0" promptTitle="성별" prompt="▼ 단추로 남 / 여를 고르세요." sqref="${col(sex)}2:${col(sex)}${N}"><formula1>"남,여"</formula1></dataValidation>`);
+  if (ticks.length) dv.push(`<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="0" promptTitle="특이사항" prompt="해당하면 ▼ 단추로 ${TICK} 를 고르세요. 아니면 비워 둡니다. 여러 칸에 해도 됩니다." sqref="${ticks.map(i => `${col(i)}2:${col(i)}${N}`).join(' ')}"><formula1>"${TICK}"</formula1></dataValidation>`);
+  if (dv.length) ws = ws.replace('</sheetData>', `</sheetData><dataValidations count="${dv.length}">${dv.join('')}</dataValidations>`);
+  zip.file(sp, st);
+  zip.file(wp, ws);
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+async function downloadTemplate() {
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([TEMPLATE_HEAD]);
   setCols(ws, TEMPLATE_W);
@@ -481,31 +556,34 @@ function downloadTemplate() {
     ['성별', '○', '남 / 여'],
     ['성적순위', '', '반 전체(남녀 함께) 순위. 1 = 성적이 가장 좋음. 비워 두고 앱에서 이름을 눌러 매겨도 됩니다. 칸 이름을 성적점수로 바꾸고 점수를 적으면 높은 순으로 순위를 매깁니다.'],
     ['생활지도곤란도순위', '', '반 전체(남녀 함께) 순위. 1 = 지도가 가장 어려움. 비워 두고 앱에서 이름을 눌러 매겨도 됩니다.'],
-    ['특이사항', '', '생활지도 / 학습부진 / 특수학급 / 쌍둥이 / 다문화 / 전출예정 (여러 개면 쉼표로)'],
+    [TAGS.map(x => x.label).join(' / '), '', `노란 칸. 해당하는 학생의 칸을 누르면 생기는 ▼ 단추로 ${TICK} 를 고릅니다(직접 적어도 됨). 아니면 비워 둡니다. 한 학생이 여러 칸에 해당해도 됩니다. 올리면 앱의 특이사항에 바로 체크됩니다.`],
+    ['국적', '', '다문화 학생의 국적. 다문화 칸에 ○ 대신 국적을 적어도 됩니다.'],
     ['메모(특이사항 내용)', '', '서식의 특이사항(비고) 칸에 함께 적을 내용'],
-    ['국적', '', '다문화 학생의 국적'],
     [],
     ['여러 반을 한 시트에 써도 되고, 반마다 시트를 나눠도 됩니다.'],
+    ['예전 양식처럼 ‘특이사항’ 칸 하나에 “생활지도, 다문화(베트남)”처럼 글로 적어도 읽습니다.'],
   ]);
-  setCols(guide, [14, 6, 80]);
+  setCols(guide, [44, 6, 90]);
   XLSX.utils.book_append_sheet(wb, guide, GUIDE_SHEET);
-  XLSX.writeFile(wb, '반편성 명단 양식.xlsx');
+  await writeWb(wb, '반편성 명단 양식.xlsx', TEMPLATE_HEAD);
 }
 function classRows(cls) {
   return S.students.filter(s => s.oldClass === cls).sort((a, b) => a.oldNo - b.oldNo)
     .map(s => [s.oldClass, s.oldNo, s.name, s.gender, s.learnRank, s.diffRank,
-      TAGS.filter(t => s.tags.includes(t.key)).map(t => t.key).join(', '), s.memo, s.nation]);
+      ...TAGS.map(t => (s.tags.includes(t.key) ? TICK : '')), s.nation, s.memo]);
 }
-function exportClass(cls) {
+async function exportClass(cls) {
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([TEMPLATE_HEAD, ...classRows(cls)]);
   setCols(ws, TEMPLATE_W);
   XLSX.utils.book_append_sheet(wb, ws, `${cls}반`);
   const name = `${S.settings.curYear} ${S.settings.curGrade}학년 ${cls}반 반편성 자료.xlsx`;
-  writeWb(wb, name);
+  await writeWb(wb, name, TEMPLATE_HEAD);
 }
-function writeWb(wb, name) {
-  const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+// head 를 주면 첫 시트를 명단 양식처럼 꾸민다(특이사항 ○ 고르기 목록)
+async function writeWb(wb, name, head) {
+  let buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  if (head) try { buf = await dressSheet(buf, head); } catch (e) { console.warn('엑셀 꾸미기 실패', e); }
   download(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name);
 }
 function exportResult() {
@@ -670,7 +748,7 @@ function snapWhen(iso) {
 function snapInfo(st) {
   const list = st.students || [];
   const placed = list.filter(s => s.newClass != null).length, moved = list.filter(s => s.snakeClass != null && s.newClass !== s.snakeClass).length;
-  const ranked = list.filter(s => s.learnRank != null && s.diffRank != null).length;
+  const ranked = list.filter(hasRanks).length;
   return `학생 ${list.length}명 · ${placed ? `${(st.settings || {}).numClasses}개 반에 배치${moved ? ` (옮긴 학생 ${moved}명)` : ''}` : '배치 전'} · 순위 넣은 학생 ${ranked}명${(st.relations || []).length ? ` · 관계 ${st.relations.length}개` : ''}`;
 }
 // 돌아가기 전 지금 상태도 저절로 남기므로, 앞의 상태를 열어 보고 다시 돌아올 수 있다
@@ -699,7 +777,8 @@ function snapRows() {
 }
 function openSnaps() {
   openModal('순간 저장 — 앞의 작업 상태로 돌아가기', `
-    <p class="hint" style="margin-top:0">지금 작업 상태(명단 · 순위 · 특이사항 · 관계 · 반 배치)를 사진 찍듯 남겨 두고, 나중에 그때로 돌아갈 수 있습니다. 돌아갈 때 지금 상태도 저절로 남으니, 앞의 상태를 열어 보고 다시 돌아와도 됩니다.
+    <p class="hint" style="margin-top:0">지금 작업 상태를 남겨 두고, 나중에 그때로 돌아갈 수 있습니다. ${helpBtn('snaps')}</p>
+    <p class="hint help-box" data-help="snaps"${helpOpen.has('snaps') ? '' : ' hidden'}>명단 · 순위 · 특이사항 · 관계 · 반 배치를 사진 찍듯 남깁니다. 돌아갈 때 지금 상태도 저절로 남으니, 앞의 상태를 열어 보고 다시 돌아와도 됩니다.
     배치하기 · 다시 배치하기 · 명단 다시 올리기 · 모두 지우기처럼 큰 작업 앞에서는 저절로 남깁니다(최근 ${SNAP_AUTO}개). 직접 남긴 것은 ${SNAP_MINE}개까지 둡니다.</p>
     <div class="btn-row" style="margin-bottom:14px">
       <input id="snap-label" placeholder="메모 (예: 1차 배치 뒤 조정 끝)" maxlength="40" style="flex:1">
@@ -709,6 +788,10 @@ function openSnaps() {
     <p class="hint">순간 저장은 이 컴퓨터의 이 브라우저에만 있습니다. 다른 컴퓨터로 옮기려면 ‘작업 파일 저장’을 쓰세요. 이 컴퓨터를 다른 사람과 함께 쓰면, 일을 마친 뒤 <button class="ghost danger" data-act="snap-clear">순간 저장 모두 지우기</button></p>`);
 }
 
+// 긴 설명은 접어 두고 ‘ⓘ 설명’ 단추를 눌러야 보인다. 펼친 것은 다시 그려도 펼친 채로 둔다
+const helpOpen = new Set();
+const helpBtn = key => `<button class="help-btn${helpOpen.has(key) ? ' on' : ''}" data-act="help" data-key="${key}" aria-expanded="${helpOpen.has(key)}" title="설명 보기 / 접기">ⓘ 설명</button>`;
+const helpBox = (key, html, tag = 'div') => `<${tag} class="hint help-box" data-help="${key}"${helpOpen.has(key) ? '' : ' hidden'}>${html}</${tag}>`;
 function checkReady() {
   if (!S.students.length) { toast('먼저 1단계에서 명단을 올려 주세요', true); return false; }
   const noG = S.students.filter(s => !s.gender);
@@ -729,7 +812,7 @@ function placedClass(cls, g, k) {
 // 놓으면 여러 현재 반의 남는 학생이 같은 반에 겹쳐 몇 반에 인원이 몰린다.
 // cnt 는 지금까지 놓은 정원(성별마다 · all), place(s, c) 는 학생을 놓고 cnt 에 센다
 function placeGroup(cls, g, owe, cnt, place) {
-  const N = S.settings.numClasses, list = placeOrder(cls, g);
+  const N = S.settings.numClasses, list = placeOrder(cls, g).filter(s => !leaving(s));
   let k = 0;
   const put = (s, c) => {
     if (s.tags.includes(SPED)) owe[c] = (owe[c] || 0) + 1;
@@ -750,6 +833,19 @@ function placeGroup(cls, g, owe, cnt, place) {
     put(list[i++], placedClass(cls, g, k++));
   }
 }
+// 전출예정 학생은 인원에 넣지 않으므로 ㄹ자 차례를 쓰지 않고 따로 나눈다: 반마다 전출예정 학생 수가 고르게,
+// 같으면 그 학생의 현재 반 아이들이 적은 반, 같으면 시작 반부터. at(학생) 은 규칙대로 놓인 반
+function placeLeavers(groups, at, place) {
+  const N = S.settings.numClasses, cnt = Array(N).fill(0);
+  for (const s of S.students) if (leaving(s) && at(s) != null && at(s) < N) cnt[at(s)]++;
+  for (const [cls, g] of groups) for (const s of placeOrder(cls, g).filter(leaving)) {
+    const mine = Array(N).fill(0);
+    for (const o of S.students) if (o.oldClass === cls && !leaving(o) && at(o) != null && at(o) < N) mine[at(o)]++;
+    const c = Array.from({ length: N }, (_, i) => (startClass(cls, g) + i) % N).sort((a, b) => cnt[a] - cnt[b] || mine[a] - mine[b])[0];
+    place(s, c);
+    cnt[c]++;
+  }
+}
 // 교사가 정한 반: 📌고정한 학생, 처음 배치에서 직접 옮긴 학생, 반편성 결과 명단에서 진급반을 받아온 학생(처음 배치가 없음)
 const validClass = s => s.newClass != null && s.newClass < S.settings.numClasses;
 const isMoved = s => validClass(s) && !s.locked && s.newClass !== s.snakeClass;
@@ -765,7 +861,7 @@ function unlike(a, b, size) {
   let d = 0, w = 0;
   for (const [k, wt] of [['diff', pct().diff / 100], ['learn', pct().learn / 100]]) if (pa[k] != null && pb[k] != null) { d += wt * Math.abs(pa[k] - pb[k]); w += wt; }
   const tagGap = ['생활지도', '학습부진'].filter(t => a.tags.includes(t) !== b.tags.includes(t)).length;
-  return (a.tags.includes(SPED) !== b.tags.includes(SPED) ? 10 : 0) + tagGap * 0.5 + (w ? d / w : 1);
+  return (seatOf(a) !== seatOf(b) ? 10 : 0) + tagGap * 0.5 + (w ? d / w : 1);
 }
 // o 를 to 반으로 옮기면 ‘다른 반 · 같은 반’ 관계가 새로 깨지는가(1) 아닌가(0)
 // where: 학생이 지금 어느 반에 있는 것으로 볼지(규칙 자리에서 견줄 때)
@@ -795,24 +891,24 @@ function keepTeacherClasses(kept, slot, used) {
     (mix[s.oldClass] = mix[s.oldClass] || Array(N).fill(0))[s.newClass] += 1; // 현재 반마다 진급반별 학생 수
   }
   const pairs = [], alone = [];
-  const away = all.filter(k => k.at !== k.c).sort((a, b) => a.s.oldClass - b.s.oldClass || byNo(a.s, b.s));
+  const away = all.filter(k => k.at !== k.c && !leaving(k.s)).sort((a, b) => a.s.oldClass - b.s.oldClass || byNo(a.s, b.s));
   const done = new Set();
   for (const a of away) for (const b of away) {
-    if (done.has(a) || done.has(b) || a === b || a.s.gender !== b.s.gender || a.s.tags.includes(SPED) !== b.s.tags.includes(SPED)) continue;
+    if (done.has(a) || done.has(b) || a === b || a.s.gender !== b.s.gender || seatOf(a.s) !== seatOf(b.s)) continue;
     if (a.c === b.at && b.c === a.at) done.add(a).add(b);
   }
   // 특수학생 하나(정원 2명)와 같은 성별 학생 둘이 서로 자리를 바꾼 꼴(균형 맞추기가 특수학생을 나눈 것)도 따로 바꾸지 않는다
   for (const a of away) {
-    if (done.has(a) || !a.s.tags.includes(SPED)) continue;
-    const two = away.filter(o => !done.has(o) && o.s.gender === a.s.gender && !o.s.tags.includes(SPED) && o.c === a.at && o.at === a.c).slice(0, 2);
+    if (done.has(a) || seatOf(a.s) !== 2) continue;
+    const two = away.filter(o => !done.has(o) && o.s.gender === a.s.gender && seatOf(o.s) === 1 && o.c === a.at && o.at === a.c).slice(0, 2);
     if (two.length === 2) { done.add(a); two.forEach(o => done.add(o)); }
   }
   for (const k of away) {
     if (done.has(k)) continue;
     // o 를 k.c 에서 k.at 으로 옮길 때 o 의 현재 반이 얼마나 더 치우치는가(제곱합이 늘어나는 만큼)
     const tilt = o => { const m = mix[o.oldClass]; return 2 * (m[k.at] - m[k.c]) + 2; };
-    const p = S.students.filter(o => !kept.has(o.id) && !used.has(o.id) && o.gender === k.s.gender && o.newClass === k.c)
-      .map(o => ({ o, sp: o.tags.includes(SPED) !== k.s.tags.includes(SPED), r: breaksRelation(o, k.at), t: tilt(o), d: unlike(k.s, o, size) }))
+    const p = S.students.filter(o => !kept.has(o.id) && !used.has(o.id) && !leaving(o) && o.gender === k.s.gender && o.newClass === k.c)
+      .map(o => ({ o, sp: seatOf(o) !== seatOf(k.s), r: breaksRelation(o, k.at), t: tilt(o), d: unlike(k.s, o, size) }))
       .sort((x, y) => x.sp - y.sp || x.r - y.r || x.t - y.t || x.d - y.d || (x.o.oldClass === k.s.oldClass ? 0 : 1) - (y.o.oldClass === k.s.oldClass ? 0 : 1) || x.o.oldClass - y.o.oldClass || byNo(x.o, y.o))[0];
     if (!p) { alone.push(k.s); continue; }
     used.add(p.o.id);
@@ -860,8 +956,8 @@ function evenOut(kept, taken, slot) {
     if (!ways.length) break;
     // 그 가운데 옮긴 뒤 현재 반 아이들이 가장 덜 치우치는 학생 하나(같으면 전체 정원이 많은 반 → 적은 반, 가운데에 가까운 학생)
     const p = ways.flatMap(({ g, src, dst }) => S.students
-      .filter(o => where(o) === src && o.gender === g && movable(o))
-      .map(o => ({ o, src, dst, sp: o.tags.includes(SPED) ? 1 : 0, r: breaksRelation(o, dst, where), t: 2 * (mix[o.oldClass][dst] - mix[o.oldClass][src]) + 2, w: seatsIn(dst) - seatsIn(src), d: middle(o) })))
+      .filter(o => where(o) === src && o.gender === g && movable(o) && !leaving(o))
+      .map(o => ({ o, src, dst, sp: seatOf(o) === 2 ? 1 : 0, r: breaksRelation(o, dst, where), t: 2 * (mix[o.oldClass][dst] - mix[o.oldClass][src]) + 2, w: seatsIn(dst) - seatsIn(src), d: middle(o) })))
       .sort((x, y) => x.sp - y.sp || x.r - y.r || x.t - y.t || x.w - y.w || x.d - y.d || x.o.oldClass - y.o.oldClass || byNo(x.o, y.o) || x.dst - y.dst)[0];
     if (!p) break;
     if (slot && kept.has(p.o.id)) slot.set(p.o.id, p.dst); else p.o.newClass = p.o.snakeClass = p.dst;
@@ -870,6 +966,89 @@ function evenOut(kept, taken, slot) {
     moved.push([p.o, p.src, p.dst]);
   }
   return moved;
+}
+// ‘다른 반 · 같은 반’ 관계가 지켜지지 않으면 관계의 한 학생을 맞는 반으로 보내고, 그 반의 같은 성별 · 같은 정원(특수 · 전출예정)
+// 학생 하나와 맞바꿔 반 인원을 그대로 둔다. 고르는 차례: 다른 관계를 깨지 않음 → 현재 반 아이들이 덜 치우침(보통 같은 현재 반 학생) →
+// 생활지도곤란도 · 성적이 비슷함. stay(학생)이면 옮기지 않는다. 맞바꾼 [옮긴 학생, 대신 온 학생, 원래 반, 간 반] 들을 돌려준다.
+// slot 을 주면 규칙 자리에서 맞춘다(evenOut 처럼): 교사가 정한 학생도 규칙 자리(slot)에 있는 것으로 보고 그 자리를 옮기고, 나머지는
+// 처음 배치 기록(snakeClass)도 바꾼다. 그래서 교사가 반을 바꾸거나 균형을 맞춘 뒤 다시 배치해도 같은 결과가 나온다.
+// slot 이 없으면 지금 반에서 맞추고, 교사가 옮긴 것으로 남는다
+function fixRelations(list, stay, slot) {
+  const N = S.settings.numClasses, m = stuMap(), size = {}, mix = {}, out = [];
+  const where = s => (slot && slot.has(s.id) ? slot.get(s.id) : s.newClass), placed = s => where(s) != null && where(s) < N;
+  const put = (s, c) => { if (slot && slot.has(s.id)) slot.set(s.id, c); else { s.newClass = c; if (slot) s.snakeClass = c; } };
+  for (const s of S.students) {
+    size[s.oldClass] = (size[s.oldClass] || 0) + 1;
+    if (placed(s)) (mix[s.oldClass] = mix[s.oldClass] || Array(N).fill(0))[where(s)]++;
+  }
+  const broken = r => { const a = m.get(r.a), b = m.get(r.b); return !!(a && b && placed(a) && placed(b) && (r.type === 'apart' ? where(a) === where(b) : where(a) !== where(b))); };
+  for (const r of list) {
+    if (!broken(r)) continue;
+    const a = m.get(r.a), b = m.get(r.b), ways = [];
+    for (const [x, y] of [[b, a], [a, b]]) {
+      if (stay(x)) continue;
+      const from = where(x);
+      for (const dst of r.type === 'apart' ? classList().filter(c => c !== where(y)) : [where(y)]) for (const o of S.students) {
+        if (o === x || o === y || where(o) !== dst || stay(o) || o.gender !== x.gender || seatOf(o) !== seatOf(x)) continue;
+        const mx = mix[x.oldClass], mo = mix[o.oldClass];
+        const tilt = x.oldClass === o.oldClass ? 0 : 2 * (mx[dst] - mx[from]) + 2 + 2 * (mo[from] - mo[dst]) + 2;
+        ways.push({ x, o, from, dst, r: breaksRelation(x, dst, where) + breaksRelation(o, from, where), t: tilt, d: unlike(x, o, size) });
+      }
+    }
+    const w = ways.sort((p, q) => p.r - q.r || p.t - q.t || p.d - q.d || p.x.oldClass - q.x.oldClass || byNo(p.x, q.x) || p.o.oldClass - q.o.oldClass || byNo(p.o, q.o) || p.dst - q.dst)[0];
+    if (!w) continue;
+    put(w.x, w.dst); put(w.o, w.from);
+    mix[w.x.oldClass][w.from]--; mix[w.x.oldClass][w.dst]++; mix[w.o.oldClass][w.dst]--; mix[w.o.oldClass][w.from]++;
+    out.push([w.x, w.o, w.from, w.dst]);
+  }
+  return out;
+}
+const swapText = list => list.map(([x, o, f, d]) => `${x.name} ${className(f)}→${className(d)}(대신 ${o.name} ${className(d)}→${className(f)})`).join(', ');
+// 쌍둥이 짝: ① 이미 관계를 정한 두 쌍둥이 ② 메모에 상대 이름이 있으면(쌍둥이(권예준)) ③ 성이 같은 쌍둥이가 둘뿐이면. 못 찾으면 alone
+function twinPairs() {
+  const tw = S.students.filter(s => s.tags.includes('쌍둥이')), used = new Set(), pairs = [];
+  const relOf = (a, b) => S.relations.find(r => (r.a === a.id && r.b === b.id) || (r.a === b.id && r.b === a.id)) || null;
+  const take = (a, b) => { used.add(a.id); used.add(b.id); pairs.push({ a, b, r: relOf(a, b) }); };
+  for (const r of S.relations) {
+    const a = tw.find(s => s.id === r.a), b = tw.find(s => s.id === r.b);
+    if (a && b && !used.has(a.id) && !used.has(b.id)) take(a, b);
+  }
+  for (const a of tw) {
+    if (used.has(a.id)) continue;
+    const b = tw.find(o => o !== a && !used.has(o.id) && ((a.memo || '').includes(o.name) || (o.memo || '').includes(a.name)));
+    if (b) take(a, b);
+  }
+  const sur = s => s.name.trim().charAt(0);
+  for (const a of tw) {
+    if (used.has(a.id)) continue;
+    const same = tw.filter(o => !used.has(o.id) && sur(o) === sur(a));
+    if (same.length === 2) take(same[0], same[1]);
+  }
+  pairs.sort((p, q) => p.a.oldClass - q.a.oldClass || byNo(p.a, q.a));
+  return { pairs, alone: tw.filter(s => !used.has(s.id)) };
+}
+// 쌍둥이 두 학생을 다른 반('apart') / 같은 반('together') / 정하지 않음('')으로. 짝에 쌍둥이 표시가 없으면 붙인다.
+// 이미 배치했고 어긋나면 한 학생을 같은 성별 · 비슷한 학생과 맞바꿔 바로 맞춘다(교사가 옮긴 것으로 남음)
+function setTwin(aId, bId, type) {
+  const m = stuMap(), a = m.get(aId), o = m.get(bId);
+  if (!a || !o || a === o) return toast('짝이 될 학생을 먼저 고르세요', true);
+  let r = S.relations.find(x => (x.a === a.id && x.b === o.id) || (x.a === o.id && x.b === a.id));
+  if ((r ? r.type : '') === type && o.tags.includes('쌍둥이')) return;
+  pushHistory(`쌍둥이 ${a.name} · ${o.name}`);
+  for (const s of [a, o]) if (!s.tags.includes('쌍둥이')) s.tags = TAGS.map(x => x.key).filter(k => k === '쌍둥이' || s.tags.includes(k));
+  if (!type) S.relations = S.relations.filter(x => x !== r);
+  else if (r) r.type = type;
+  else S.relations.push(r = { id: uid(), a: a.id, b: o.id, type, memo: '쌍둥이' });
+  const label = type === 'apart' ? '다른 반' : type === 'together' ? '같은 반' : '';
+  let msg = label ? `${a.name} · ${o.name}: ${label}으로 정했습니다` : `${a.name} · ${o.name}: 정하지 않음으로 바꿨습니다`;
+  if (label && validClass(a) && validClass(o)) {
+    const sw = fixRelations([r], s => s.locked || (isMoved(s) && s !== a && s !== o));
+    const ok = type === 'apart' ? a.newClass !== o.newClass : a.newClass === o.newClass;
+    msg += sw.length ? `. 맞추려고 맞바꿨습니다: ${swapText(sw)}` : ok ? ` (지금 ${className(a.newClass)}반 · ${className(o.newClass)}반이라 그대로)` : '. 맞바꿀 학생이 없어(📌고정 등) 직접 옮겨 주세요';
+  }
+  S.lastMsg = msg;
+  toast(msg);
+  commit();
 }
 // 규칙대로 놓는다. 순위·특이사항으로 학생을 옮기는 일은 교사가 한다. all 이 아니면 교사가 정한 반(고정 · 직접 옮김 · 받아온 반)은
 // 그대로 두고, 고정만 남기려면 all
@@ -887,10 +1066,11 @@ function runPlace(all) {
   const N = S.settings.numClasses, zero = () => Array(N).fill(0);
   const cnt = Object.fromEntries([...GENDERS, 'all'].map(g => [g, zero()]));
   // 교사가 정한 학생은 처음 배치 기록(snakeClass)을 그대로 둔다. 그래서 다음에 다시 배치해도 계속 ‘옮긴 학생 · 받아온 반’으로 남는다
-  const slot = new Map();
+  const slot = new Map(), rule = new Map(); // rule: 학생 id → 규칙대로 놓인 반
   const place = (s, c) => {
     if (kept.has(s.id)) slot.set(s.id, c); else s.snakeClass = s.newClass = c;
-    const n = s.tags.includes(SPED) ? 2 : 1;
+    rule.set(s.id, c);
+    const n = seatOf(s);
     cnt[s.gender][c] += n; cnt.all[c] += n;
   };
   // 한 현재 반 · 한 성별이 모두 교사가 정한 반이면(다른 반 선생님이 보낸 결과 명단 같은) 그 묶음은 차례를 쓰지 않고 그 반에 먼저 센다.
@@ -898,20 +1078,25 @@ function runPlace(all) {
   const groups = oldClasses().flatMap(cls => GENDERS.map(g => [cls, g, group(cls, g)])).filter(([, , list]) => list.length);
   const fixed = ([, , list]) => list.every(s => kept.has(s.id));
   for (const [, , list] of groups.filter(fixed)) for (const s of list) {
-    const n = s.tags.includes(SPED) ? 2 : 1;
+    const n = seatOf(s);
     cnt[s.gender][s.newClass] += n; cnt.all[s.newClass] += n;
+    rule.set(s.id, s.newClass);
   }
   for (const [cls, g] of groups.filter(x => !fixed(x))) placeGroup(cls, g, owe[g], cnt, place);
+  placeLeavers(groups.filter(x => !fixed(x)), s => rule.get(s.id), place);
+  const leavers = S.students.filter(leaving).length;
   const ruled = evenOut(kept, new Set(), slot);
+  const related = fixRelations(S.relations, s => kept.has(s.id) && !slot.has(s.id), slot); // 받아온 반(통째로 정해진 묶음)만 그대로
   const taken = new Set();
   const { pairs, alone } = keepTeacherClasses(kept, slot, taken);
   const evened = kept.size ? evenOut(kept, taken) : [];
   const names = list => list.slice(0, 6).join(', ') + (list.length > 6 ? ` 외 ${list.length - 6}쌍` : '');
-  S.lastMsg = `배치 완료 (${S.settings.placeBy === 'learn' ? '성적순' : '번호순'}). 현재 반마다 시작 반을 한 칸씩 밀었습니다. 한 바퀴를 못 채우고 남는 학생은 그 성별 정원이 적은 반부터 넣어 반 인원을 고르게 했습니다.${S.students.some(s => s.tags.includes(SPED)) ? ' 특수학생은 2명으로 세어, 그 학생이 들어간 반은 같은 성별의 다음 차례를 한 번 건너뛰었습니다(남녀 정원을 고르게).' : ''}`
+  S.lastMsg = `배치 완료 (${S.settings.placeBy === 'learn' ? '성적순' : '번호순'}). 현재 반마다 시작 반을 한 칸씩 밀었습니다. 한 바퀴를 못 채우고 남는 학생은 그 성별 정원이 적은 반부터 넣어 반 인원을 고르게 했습니다.${S.students.some(s => s.tags.includes(SPED)) ? ' 특수학생은 2명으로 세어, 그 학생이 들어간 반은 같은 성별의 다음 차례를 한 번 건너뛰었습니다(남녀 정원을 고르게).' : ''}${leavers ? ` 전출예정 학생 ${leavers}명은 곧 떠나므로 반 인원에서 빼고, 반마다 고르게 따로 나눴습니다(진급반 명단 ${LEAVE_NO}번부터).` : ''}`
     + (kept.size ? ` 📌고정 · 직접 옮김 · 받아온 반 ${kept.size}명은 그대로 두었습니다.` : '')
     + (pairs.length ? ` 그 반에 있던 같은 성별 학생 ${pairs.length}명을 대신 맞바꿨습니다(같은 현재 반 아이들이 몰리지 않게, 생활지도곤란도 · 성적이 비슷한 학생으로): ${names(pairs.map(([k, p]) => `${k.name} ↔ ${p.name}`))}.` : '')
     + (alone.length ? ` 맞바꿀 학생이 없던 학생: ${alone.map(s => s.name).join(', ')}.` : '')
     + (ruled.length ? ` 특수학생 때문에 정원이 2명 차이 나서 ${ruled.map(([s, a, b]) => `${s.name} ${className(a)}→${className(b)}`).join(', ')}(으)로 맞췄습니다.` : '')
+    + (related.length ? ` ‘다른 반 · 같은 반’ 관계를 지키려고 ${related.length}쌍을 맞바꿨습니다: ${swapText(related)}.` : '')
     + (evened.length ? ` 반 인원을 맞추려고 ${evened.length}명을 옮겼습니다: ${names(evened.map(([s, a, b]) => `${s.name} ${className(a)}→${className(b)}`)).replace('쌍', '명')}.` : '')
     + ' 순위 때문에 자동으로 옮긴 학생은 없습니다.';
   toast('배치를 마쳤습니다');
@@ -931,7 +1116,7 @@ const BAL_COUNTS = [
   { label: '학습부진', of: s => +s.tags.includes('학습부진') },
 ];
 function balanceSums() {
-  const cl = classList(), st = S.students.filter(validClass);
+  const cl = classList(), st = S.students.filter(s => validClass(s) && !leaving(s));
   const ser = GENDERS.flatMap(g => RANKS.map(r => ({ g, k: r.key, label: `${r.key === 'learnRank' ? '성적' : '곤란'}(${g})`, sum: cl.map(() => 0), n: cl.map(() => 0) })));
   for (const s of st) for (const x of ser) if (s.gender === x.g && s[x.k] != null) { x.sum[s.newClass] += s[x.k]; x.n[s.newClass]++; }
   const tags = BAL_COUNTS.map(t => ({ ...t, n: cl.map(c => st.filter(s => s.newClass === c).reduce((v, s) => v + t.of(s), 0)) }));
@@ -950,11 +1135,11 @@ const spreadSq = a => { if (!a.length) return 0; const m = a.reduce((x, y) => x 
 const serWeight = x => (x.k === 'learnRank' ? pct().learn : pct().diff) / 50;
 const balanceCost = b => b.ser.reduce((v, x) => v + serWeight(x) * spreadSq(balAvgs(x)), 0) + 2 * b.tags.reduce((v, x) => v + spreadSq(x.n), 0);
 const isBalanced = b => b.ser.every(x => !serWeight(x) || gapOf(balAvgs(x)) <= BAL_GAP) && b.tags.every(x => gapOf(x.n) <= 1);
-const spedIn = () => classList().map(c => S.students.filter(s => validClass(s) && s.newClass === c && s.tags.includes(SPED)).length);
+const spedIn = () => classList().map(c => S.students.filter(s => validClass(s) && s.newClass === c && seatOf(s) === 2).length);
 function balanceClasses() {
   const b = balanceSums(), pairs = [], trios = [], used = new Set(), cl = classList();
   const was = { ser: b.ser.map(x => gapOf(balAvgs(x))), tags: b.tags.map(x => gapOf(x.n)), sped: gapOf(spedIn()) };
-  const movable = S.students.filter(s => validClass(s) && !s.locked && !isMoved(s));
+  const movable = S.students.filter(s => validClass(s) && !s.locked && !isMoved(s) && !leaving(s));
   const mix = {}; // 현재 반마다 진급반별 학생 수
   for (const s of S.students.filter(validClass)) (mix[s.oldClass] = mix[s.oldClass] || cl.map(() => 0))[s.newClass]++;
   // moves([학생, 원래 반, 갈 반]…)를 하면 현재 반 아이들이 얼마나 더 치우치는가(제곱합이 늘어나는 만큼)
@@ -1021,7 +1206,7 @@ function balanceClasses() {
   }
   return {
     pairs, trios, done: isBalanced(b) && gapOf(spedIn()) <= 1,
-    ser: b.ser.map((x, i) => ({ label: x.label, before: was.ser[i], after: gapOf(balAvgs(x)) })),
+    ser: b.ser.map((x, i) => ({ label: x.label, w: serWeight(x), before: was.ser[i], after: gapOf(balAvgs(x)) })).filter(x => x.w),
     tags: b.tags.map((x, i) => ({ label: x.label, before: was.tags[i], after: gapOf(x.n) })),
     sped: { before: was.sped, after: gapOf(spedIn()) },
   };
@@ -1071,17 +1256,21 @@ function warnings() {
   }
   if (S.students.some(s => s.newClass != null)) {
     const sizes = classList().map(c => seats(S.students.filter(s => s.newClass === c)));
-    const spedNote = S.students.some(s => s.tags.includes(SPED)) ? ' — 특수학생은 2명으로 셈' : '';
+    const spedNote = S.students.some(s => seatOf(s) !== 1) ? ` — ${seatNote().replace('셉니다', '셈')}` : '';
     if (Math.max(...sizes) - Math.min(...sizes) > 1) out.push({ lv: 'warn', t: `반별 인원 차이가 ${Math.max(...sizes) - Math.min(...sizes)}명입니다 (${sizes.map((v, c) => className(c) + v).join(' · ')})${spedNote}` });
     for (const g of GENDERS) {
       const gs = classList().map(c => seats(S.students.filter(s => s.newClass === c && s.gender === g)));
       if (Math.max(...gs) - Math.min(...gs) > 2) out.push({ lv: 'warn', t: `${g}학생 수가 반마다 ${Math.max(...gs) - Math.min(...gs)}명까지 차이 납니다 (${gs.map((v, c) => className(c) + v).join(' · ')})${spedNote}` });
     }
   }
+  if (S.settings.placeBy === 'learn' && S.students.some(s => s.newClass != null)) {
+    const no = S.students.filter(s => s.learnRank == null).length;
+    if (no) out.push({ lv: 'warn', t: `학생 순서가 ‘성적순’인데 성적 순위가 없는 학생이 ${no}명 있습니다. 이 학생들은 현재 반마다 맨 뒤 차례로 들어갑니다.${pct().learn ? '' : ' 성적 비율이 0%라 성적을 넣지 않는다면 학생 순서를 ‘번호순’으로 바꿔 다시 배치하세요.'}` });
+  }
   const on = oldClasses().length;
   if (on > 1 && on !== N) out.push({ lv: 'info', t: `현재 반은 ${on}개인데 진급 학급 수는 ${N}개로 되어 있습니다. 다르면 1단계 ‘기본 설정’에서 고친 뒤 다시 배치해 주세요.` });
   const twins = S.students.filter(s => s.tags.includes('쌍둥이') && !S.relations.some(r => r.a === s.id || r.b === s.id));
-  if (twins.length) out.push({ lv: 'info', t: `쌍둥이 학생 ${twins.map(s => s.name).join(', ')} — 학부모 의견에 따라 '같은 반/다른 반' 관계를 정해 주세요`, act: 'relations' });
+  if (twins.length) out.push({ lv: 'info', t: `쌍둥이 학생 ${twins.map(s => s.name).join(', ')} — 아래 ‘쌍둥이’ 칸에서 학부모 의견에 따라 다른 반 / 같은 반을 눌러 정해 주세요` });
   return out;
 }
 function badIds() {
@@ -1126,12 +1315,12 @@ function form1Blocks(cls, pageBreak) {
 }
 function form2Blocks(c, pageBreak) {
   const set = S.settings;
-  const ro = newRoster(c);
-  const m = ro.filter(r => r.s.gender === '남').length, f = ro.length - m;
+  const ro = newRoster(c), stay = ro.filter(r => !leaving(r.s)), out = ro.length - stay.length;
+  const m = stay.filter(r => r.s.gender === '남').length, f = stay.length - m;
   const rows = [
     { h: 9, cells: [
       { text: `${set.newYear}학년도`, cs: 3, bold: true },
-      { text: `(남:${m}명  여:${f}명  계:${ro.length}명)`, cs: 4 },
+      { text: out ? `(남:${m}명 여:${f}명 계:${stay.length}명 / 전출예정 ${out}명)` : `(남:${m}명  여:${f}명  계:${stay.length}명)`, cs: 4 },
       { text: `${set.newGrade}학년 ${className(c)}반   담임　　　　(인)`, cs: 2, align: 'right' }] },
     { h: 7, cells: [
       { text: '학년', rs: 2, head: true }, { text: '반', rs: 2, head: true }, { text: '번호', rs: 2, head: true },
@@ -1153,6 +1342,7 @@ function form3Blocks(pageBreak) {
   const w = +((170 - 46) / (N + 1)).toFixed(2);
   const cols = [20, 26, ...Array(N + 1).fill(w)];
   const inC = (c, f) => S.students.filter(s => s.newClass === c && f(s)).length;
+  const here = f => s => !leaving(s) && f(s); // 인원은 전출예정 학생을 빼고 센다
   const rowOf = (label, f, extra) => {
     const v = cl.map(c => inC(c, f));
     return { h: 7.5, cells: [...extra, { text: label }, ...v.map(x => ({ text: x })), { text: v.reduce((a, b) => a + b, 0), bold: true }] };
@@ -1160,9 +1350,9 @@ function form3Blocks(pageBreak) {
   const headRow = first => ({ h: 9, cells: [...first, ...cl.map(c => ({ text: className(c) + '반', head: true })), { text: '계', head: true }] });
   const tA = { t: 'table', cols, rows: [
     headRow([{ text: `( ${set.newGrade} )학년`, head: true }, { text: `${set.newYear}학년도`, head: true }]),
-    rowOf('남', s => s.gender === '남', [{ text: '총계', rs: 3, bold: true }]),
-    rowOf('여', s => s.gender === '여', []),
-    rowOf('계', () => true, []),
+    rowOf('남', here(s => s.gender === '남'), [{ text: '총계', rs: 3, bold: true }]),
+    rowOf('여', here(s => s.gender === '여'), []),
+    rowOf('계', here(() => true), []),
   ] };
   const tagRows = TAGS.map((t, i) => rowOf(t.label, s => s.tags.includes(t.key), i === 0 ? [{ text: '특이\n사항', rs: TAGS.length + 1, bold: true }] : []));
   const tagSum = cl.map(c => TAGS.reduce((a, t) => a + inC(c, s => s.tags.includes(t.key)), 0));
@@ -1170,9 +1360,9 @@ function form3Blocks(pageBreak) {
   const tB = { t: 'table', cols, rows: [headRow([{ text: '구분', cs: 2, head: true }]), ...tagRows] };
   const cRows = [headRow([{ text: '진급반\n이전반', cs: 2, head: true }])];
   for (const o of oldClasses()) {
-    cRows.push(rowOf('남', s => s.oldClass === o && s.gender === '남', [{ text: `${o}반`, rs: 3, bold: true }]));
-    cRows.push(rowOf('여', s => s.oldClass === o && s.gender === '여', []));
-    cRows.push(rowOf('계', s => s.oldClass === o, []));
+    cRows.push(rowOf('남', here(s => s.oldClass === o && s.gender === '남'), [{ text: `${o}반`, rs: 3, bold: true }]));
+    cRows.push(rowOf('여', here(s => s.oldClass === o && s.gender === '여'), []));
+    cRows.push(rowOf('계', here(s => s.oldClass === o), []));
   }
   const tC = { t: 'table', cols, headerRows: 1, rows: cRows };
   return [
@@ -1181,6 +1371,7 @@ function form3Blocks(pageBreak) {
     { t: 'table', cols: [56, 57, 57], rows: [{ h: 10, cells: [
       { text: `${set.newYear}학년도`, bold: true }, { text: `( ${set.newGrade} )학년` }, { text: `학년부장  ${set.leaderName || '　　　'}  (인)`, align: 'right' }] }] },
     { t: 'p', text: '' }, tA, { t: 'p', text: '' }, tB, { t: 'p', text: '' }, tC,
+    ...(S.students.some(leaving) ? [{ t: 'p', text: `※ 전출예정 학생 ${S.students.filter(leaving).length}명은 인원(총계 · 진급반/이전반 표)에서 뺐습니다. 특이사항 표의 ‘전출예정’ 줄에 따로 셉니다.`, style: 'small' }] : []),
   ];
 }
 function blocksFor(kind) {
@@ -1244,7 +1435,7 @@ function renderRoster() {
   $('#tab-roster').innerHTML = `
   <div class="grid2">
     <div class="panel">
-      <h2>1. 기본 설정</h2>
+      <div class="btn-row"><h2 style="margin:0">1. 기본 설정</h2>${helpBtn('settings')}</div>
       <div class="form-grid">
         <label>현재 학년도<input type="number" data-set="curYear" value="${set.curYear}"></label>
         <label>현재 학년<select data-set="curGrade">${sel(grades, set.curGrade)}</select></label>
@@ -1256,24 +1447,26 @@ function renderRoster() {
           <span class="pct-row">성적 <input type="number" min="0" max="100" step="5" data-set="learnPct" value="${pct().learn}" aria-label="성적 비율(%)"> % : 생활지도곤란도 <b>${pct().diff}</b> %
             ${pct().learn !== PCT_LEARN ? `<button class="ghost" data-act="pct-reset" title="성적 ${PCT_LEARN} : 곤란도 ${100 - PCT_LEARN}으로">기본값으로</button>` : ''}</span></label>
       </div>
-      <div class="hint">합산 점수(100점 만점)를 성적 ${pct().learn}점 + 생활지도곤란도 ${pct().diff}점으로 셉니다. 서식1 총점 순위, 학생 카드의 합산 점수, 다시 배치할 때 비슷한 학생 고르기, 균형 맞추기(어느 쪽을 더 고르게 맞출지)에 쓰입니다.</div>
+      <div class="hint help-box" data-help="settings"${helpOpen.has('settings') ? '' : ' hidden'}>합산 점수(100점 만점)를 성적 ${pct().learn}점 + 생활지도곤란도 ${pct().diff}점으로 셉니다. 서식1 총점 순위, 학생 카드의 합산 점수, 다시 배치할 때 비슷한 학생 고르기, 균형 맞추기(어느 쪽을 더 고르게 맞출지)에 쓰입니다. 한쪽을 0%로 두면 그쪽 순위는 넣지 않아도 됩니다.</div>
       <div class="hint">진급 학급 이름: <span class="chips" style="display:inline-flex">${classList().map(c => `<span class="chip">${className(c)}반</span>`).join('')}</span></div>
-      <div class="hint">진급반 번호는 남녀 구분 없이 가나다순입니다(2027학년도부터). 전출예정 학생은 진급반 명단의 맨 아래, ${LEAVE_NO}번부터 들어갑니다. 떠나도 다른 학생의 번호가 꼬이지 않습니다.</div>
+      <div class="hint help-box" data-help="settings"${helpOpen.has('settings') ? '' : ' hidden'}>진급반 번호는 남녀 구분 없이 가나다순입니다(2027학년도부터). 전출예정 학생은 진급반 명단의 맨 아래, ${LEAVE_NO}번부터 들어갑니다. 떠나도 다른 학생의 번호가 꼬이지 않습니다.</div>
     </div>
     <div class="panel">
-      <h2>2. 학급 명단 엑셀 올리기</h2>
+      <div class="btn-row"><h2 style="margin:0">2. 학급 명단 엑셀 올리기</h2>${helpBtn('upload')}</div>
       <div class="drop" id="dropzone">
         <b>${set.curClass ? `${set.curClass}반 명단` : '엑셀 파일'}을 여기로 끌어다 놓으세요</b>
         ${set.curClass ? '' : '여러 반 파일을 한꺼번에 올려도 됩니다 · '}<button class="primary" data-act="pick-files">파일 고르기</button>
       </div>
-      <p class="hint">담임선생님들이 <b>‘학급 자료 내보내기’</b>로 보낸 엑셀 파일들도 여기에 한꺼번에 올리면 학년 전체로 합쳐집니다. 저장해 둔 작업 파일(.json)도 올릴 수 있습니다.</p>
+      <p class="hint help-box" data-help="upload"${helpOpen.has('upload') ? '' : ' hidden'}>담임선생님들이 <b>‘학급 자료 내보내기’</b>로 보낸 엑셀 파일들도 여기에 한꺼번에 올리면 학년 전체로 합쳐집니다. 저장해 둔 작업 파일(.json)도 올릴 수 있습니다.</p>
       <div class="btn-row">
         <button data-act="template">빈 명단 양식 내려받기</button>
         <button data-act="sample">예시 자료로 연습하기</button>
       </div>
       <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">엑셀에 들어갈 칸 보기</summary>
-        <table class="t" style="margin-top:6px"><tr><th>반</th><th>번호</th><th>이름</th><th>성별</th><th>성적순위</th><th>생활지도곤란도순위</th><th>특이사항</th><th>메모</th><th>국적</th></tr>
-        <tr><td>1</td><td>3</td><td>김민준</td><td>남</td><td>2</td><td>10</td><td>생활지도</td><td>쉬는 시간 다툼 잦음</td><td></td></tr></table>
+        <div class="scroll"><table class="t" style="margin-top:6px"><tr>${TEMPLATE_HEAD.map(h => `<th${TAGS.some(x => x.label === h) ? ' class="th-tick"' : ''}>${esc(h.replace(/\(.*\)/, ''))}</th>`).join('')}</tr>
+        <tr><td>1</td><td>3</td><td>김민준</td><td>남</td><td>2</td><td>10</td>${TAGS.map(x => `<td class="c">${x.key === '생활지도' ? TICK : ''}</td>`).join('')}<td></td><td>쉬는 시간 다툼 잦음</td></tr>
+        <tr><td>1</td><td>4</td><td>김나영(JIN NAYING)</td><td>여</td><td>7</td><td>21</td>${TAGS.map(x => `<td class="c">${x.key === '다문화' || x.key === '학습부진' ? TICK : ''}</td>`).join('')}<td>중국</td><td></td></tr></table></div>
+        <p class="hint">특이사항은 노란 칸마다 해당하면 ${TICK} 를 고릅니다(빈 명단 양식에서는 칸을 누르면 ▼ 고르기 단추가 생김). 올리면 앱의 특이사항에 바로 체크됩니다. 예전 양식처럼 ‘특이사항’ 칸 하나에 글로 적어도 읽습니다.</p>
         <p class="hint">반·번호·이름·성별만 있어도 됩니다. 칸 순서는 달라도 되고, 첫 줄(제목 줄)의 이름으로 칸을 찾습니다. 나이스에서 내려받은 명단도 ‘성명/성별’ 칸을 알아봅니다. 생년월일·연락처 칸이 있어도 읽지 않습니다.</p>
       </details>
     </div>
@@ -1285,8 +1478,8 @@ function renderRoster() {
       <tbody>${rows}</tbody>
       <tfoot><tr><th>합계</th><th></th><th>${tm}</th><th>${tf}</th><th>${S.students.length}</th><th></th><th></th><th></th></tr></tfoot></table></div>
       <div class="btn-row" style="margin-top:10px"><button class="primary" data-tab="board">다음: 반 배치하기 →</button></div>
-      <p class="hint">반 평균 인원: ${set.numClasses}학급 기준 ${(S.students.length / set.numClasses).toFixed(1)}명 (남 ${(tm / set.numClasses).toFixed(1)}, 여 ${(tf / set.numClasses).toFixed(1)})${seats(S.students) > S.students.length
-        ? ` · 특수학생 ${seats(S.students) - S.students.length}명을 2명으로 세면 정원 ${(seats(S.students) / set.numClasses).toFixed(1)}명 (${GENDERS.map(g => `${g} ${(seats(S.students.filter(s => s.gender === g)) / set.numClasses).toFixed(1)}`).join(', ')})` : ''}</p>`
+      <p class="hint">반 평균 인원: ${set.numClasses}학급 기준 ${(S.students.length / set.numClasses).toFixed(1)}명 (남 ${(tm / set.numClasses).toFixed(1)}, 여 ${(tf / set.numClasses).toFixed(1)})${seats(S.students) !== S.students.length
+        ? ` · ${[S.students.some(s => seatOf(s) === 2) && `특수학생 ${S.students.filter(s => seatOf(s) === 2).length}명을 2명으로`, S.students.some(leaving) && `전출예정 ${S.students.filter(leaving).length}명을 빼고`].filter(Boolean).join(', ')} 세면 정원 ${(seats(S.students) / set.numClasses).toFixed(1)}명 (${GENDERS.map(g => `${g} ${(seats(S.students.filter(s => s.gender === g)) / set.numClasses).toFixed(1)}`).join(', ')})` : ''}</p>`
       : `<div class="empty"><b>아직 올린 명단이 없습니다</b>엑셀 명단을 올리거나 ‘예시 자료로 연습하기’를 눌러 보세요.<br>입력한 자료는 이 컴퓨터의 브라우저에만 저장되고 인터넷으로 보내지지 않습니다.</div>`}
   </div>`;
   bindDrop();
@@ -1298,7 +1491,7 @@ function rankPills() {
 const rankTile = (s, key) => `<button class="tile ${s.gender === '여' ? 'f' : ''}" draggable="true" data-act="rank" data-key="${key}" data-id="${s.id}"><b></b><span class="tn">${esc(s.name)}</span><span class="tno">${s.oldNo}</span></button>`;
 function rankBox(c, r) {
   return `<div class="rankbox" data-key="${r.key}">
-    <div class="btn-row"><h3>${r.label} 순위</h3><span class="hint">1위 = ${r.first()}</span><span class="spacer"></span><button class="ghost danger" data-act="rank-clear" data-key="${r.key}">모두 지우기</button></div>
+    <div class="btn-row"><h3>${r.label} 순위</h3><span class="hint">1위 = ${r.first()}</span>${rankWeight(r) ? '' : `<span class="badge b-ok" title="1단계 기본 설정의 합산 점수 비율에서 ${r.label}이(가) 0%입니다">비율 0% — 넣지 않아도 됩니다</span>`}<span class="spacer"></span><button class="ghost danger" data-act="rank-clear" data-key="${r.key}">모두 지우기</button></div>
     <div class="next"></div>
     <div class="picks">${genderGroups(inClass(c)).map(g => {
       const list = inClass(c).filter(s => s.gender === g);
@@ -1352,15 +1545,17 @@ function renderRank() {
     <div class="btn-row" style="margin-bottom:8px"><h2 style="margin:0">${c}반 순위 매기기</h2><span class="spacer"></span>
       <button data-act="export-class" data-cls="${c}">학급 자료 내보내기 (학년부장에게 보낼 엑셀)</button>
       <button class="primary" data-tab="board">배치 화면에서 보고 조정하기 →</button></div>
-    <p class="hint"><b>이름을 순위 칸에 끌어다 놓거나, 순서대로 누르면 1위, 2위, 3위…가 됩니다.</b> 순위는 남녀를 합친 반 전체 순위입니다.
+    <p class="hint"><b>이름을 순위 칸에 끌어다 놓거나, 순서대로 누르면 1위, 2위, 3위…가 됩니다.</b> ${helpBtn('rank')}</p>
+    <p class="hint help-box" data-help="rank"${helpOpen.has('rank') ? '' : ' hidden'}>순위는 남녀를 합친 반 전체 순위입니다.
       찬 칸에 놓으면 그 자리에 끼워 넣고 다른 학생이 한 칸씩 밀립니다. 잘못 매긴 이름은 다시 누르거나 왼쪽 명단으로 끌어내면 지워집니다.</p>
     <div class="rankboxes">${RANKS.map(r => rankBox(c, r)).join('')}</div>
   </div>
   <div class="panel">
     <div class="btn-row" style="margin-bottom:8px"><h2 style="margin:0">${c}반 특이사항</h2><span class="spacer"></span>
       <button data-act="add-student" data-cls="${c}">+ 학생 추가</button></div>
-    <p class="hint">해당하는 것을 눌러 켜고 끕니다. 특수학급을 켠 학생은 반 정원을 셀 때 2명으로 셉니다. 순위는 여기서 숫자로 고쳐도 됩니다. 이미 있는 순위를 적으면 다른 학생이 한 칸씩 밀립니다.
-      엑셀에서 순위나 점수 줄을 복사해 첫 칸에 붙여 넣어도 됩니다. 순위와 특이사항은 배치 화면에 보이기만 하고, 학생을 자동으로 옮기지 않습니다.<br>
+    <p class="hint">해당하는 것을 눌러 켜고 끕니다. ${helpBtn('tags')}</p>
+    <p class="hint help-box" data-help="tags"${helpOpen.has('tags') ? '' : ' hidden'}>특수학급을 켠 학생은 반 정원을 셀 때 2명으로, 전출예정을 켠 학생은 곧 떠나므로 0명(인원에서 뺌)으로 셉니다. 순위는 여기서 숫자로 고쳐도 됩니다. 이미 있는 순위를 적으면 다른 학생이 한 칸씩 밀립니다.
+      엑셀에서 순위나 점수 줄을 복사해 첫 칸에 붙여 넣어도 됩니다. 순위와 특이사항은 배치 화면에 보이기만 하고, 학생을 자동으로 옮기지 않습니다(쌍둥이 다른 반 / 같은 반처럼 정한 관계는 지킴).<br>
       <b>합산</b>은 100점 만점이고 높을수록 상위입니다. 성적은 1위가 ${pct().learn}점·마지막이 0점, 생활지도곤란도는 1위가 0점·마지막이 ${pct().diff}점이며 사이는 고르게 나눕니다(비율은 1단계 기본 설정에서 학년부장이 정함).</p>
     <div class="scroll"><table class="t"><thead>
       <tr><th rowspan="2">반</th><th rowspan="2">번호</th><th rowspan="2" class="l">이름</th><th rowspan="2">성별</th><th rowspan="2" style="min-width:48px">배치</th><th colspan="2" class="grp">순위</th><th rowspan="2">합산<br>100점</th><th colspan="3" class="grp">특이사항</th><th rowspan="2"></th></tr>
@@ -1428,7 +1623,7 @@ function renderBoard() {
   const col = (c, list, label, extraCls) => {
     const n = g => list.filter(s => s.gender === g).length, plus = g => plusSped(list.filter(s => s.gender === g));
     return `<div class="col ${extraCls || ''}" data-cls="${c == null ? '' : c}">
-      <div class="col-h"><div class="nm2">${label} <span class="cnt">${list.length}명</span>${seats(list) > list.length ? `<span class="badge t-sped" title="특수학생은 2명으로 셉니다">정원 ${seats(list)}명</span>` : ''}</div>
+      <div class="col-h"><div class="nm2">${label} <span class="cnt">${list.length}명</span>${seats(list) !== list.length ? `<span class="badge ${list.some(leaving) && !list.some(s => seatOf(s) === 2) ? 't-move' : 't-sped'}" title="${seatNote(list)}">정원 ${seats(list)}명</span>` : ''}</div>
       <div class="cnt"><span class="badge b-m">남 ${n('남')}${plus('남')}</span> <span class="badge b-f">여 ${n('여')}${plus('여')}</span></div>
       <div class="stat">평균 합산 <b class="tot">${fmtTotal(mean(list.map(s => tot[s.id])))}</b></div>
       <div class="stat">평균 순위 성적 ${fmtAvg(avgOf(list, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(list, 'diffRank'))}</div>
@@ -1446,7 +1641,8 @@ function renderBoard() {
     const d = v - m, lim = Math.sqrt(mean(all.map(x => (x - m) ** 2))) * 0.3;
     return `<td class="num ${lim && d < -lim ? 'hi' : lim && d > lim ? 'lo' : ''}">${fmtAvg(v)}</td>`;
   };
-  const anySped = S.students.some(s => s.tags.includes(SPED));
+  const anySped = S.students.some(s => seatOf(s) !== 1);
+  const seatHead = [S.students.some(s => seatOf(s) === 2) && '특수 2명', S.students.some(leaving) && '전출 0명'].filter(Boolean).join(' · ');
   const who = one == null ? '학년' : one + '반';
   const pupil = s => `<span class="${s.gender === '여' ? 'nf' : 'nm'}">${esc(s.name)}</span> ${s.learnRank ?? '–'}·${s.diffRank ?? '–'}`;
   const balRows = cl.map(c => {
@@ -1460,28 +1656,39 @@ function renderBoard() {
   }).join('');
   const ws = warnings();
   const left = S.students.filter(s => !hasRanks(s)).length, tagged = S.students.filter(s => s.tags.length || s.memo).length;
+  const tw = twinPairs();
+  const twAt = s => `${s.oldClass}반 ${s.oldNo}번${validClass(s) ? ` → <b>${className(s.newClass)}반</b>` : ''}`;
+  const twBtns = (a, b, type, none) => `<div class="seg">${[['apart', '다른 반'], ['together', '같은 반'], ...(none ? [['', '정하지 않음']] : [])].map(([v, l]) => `<button class="${b && type === v ? 'on' : ''}" data-act="twin" data-a="${a.id}"${b ? ` data-b="${b.id}"` : ''} data-type="${v}">${l}</button>`).join('')}</div>`;
+  const twRow = ({ a, b, r }) => {
+    const type = r ? r.type : '', placed = validClass(a) && validClass(b);
+    const ok = !r || !placed ? '' : (r.type === 'apart') === (a.newClass !== b.newClass) ? '<span class="badge b-ok">지킴</span>' : '<span class="badge b-warn">안 지켜짐</span>';
+    return `<div class="twin"><span class="who"><b>${esc(a.name)}</b> ${twAt(a)} · <b>${esc(b.name)}</b> ${twAt(b)}</span>${twBtns(a, b, type, true)}${ok}</div>`;
+  };
+  const sur = s => s.name.trim().charAt(0);
+  const twAlone = s => `<div class="twin"><span class="who"><b>${esc(s.name)}</b> ${twAt(s)} · 짝 <select data-twin-pick="${s.id}"><option value="">고르기</option>${[...S.students].filter(o => o !== s)
+    .sort((x, y) => (sur(y) === sur(s)) - (sur(x) === sur(s)) || x.oldClass - y.oldClass || byNo(x, y)).map(o => `<option value="${o.id}">${esc(o.name)} (${o.oldClass}반 ${o.oldNo}번)</option>`).join('')}</select></span>${twBtns(s, null, '', false)}</div>`;
   el.innerHTML = `
   <div class="panel">
     <div class="toolbar">
-      <div class="step"><b>① 한 칸씩 밀어 배치</b>
+      <div class="step"><div class="step-h"><b>① 한 칸씩 밀어 배치</b>${helpBtn('place')}</div>
         <div class="starts">${olds.map(o => `<span class="chip"><b>${o}반</b> 남 ${className(startClass(o, '남'))} · 여 ${className(startClass(o, '여'))}</span>`).join('')}</div>
         <div class="row">
           <label>학생 순서<select data-set="placeBy">${sel([['number', '번호순'], ['learn', '성적순']], set.placeBy)}</select></label>
           <button class="primary" data-act="place">${assigned ? '다시 배치하기' : '배치하기'}</button>
           ${movedN ? `<button data-act="place-all" title="직접 옮긴 학생과 받아온 반도 규칙대로 다시 놓습니다(📌고정한 학생은 그대로)">옮긴 학생도 다시 배치</button>` : ''}
         </div>
-        ${movedN ? `<div class="hint" style="margin:0">‘다시 배치하기’는 📌고정하거나 직접 옮긴 학생 · 결과 명단에서 받아온 반(${movedN + pinnedN}명)을 그대로 둡니다. 그 대신 그 반에 있던 같은 성별 학생 하나와 맞바꿔 반 인원을 맞춥니다. 한 반 아이들이 한 진급반에 몰리지 않게 같은 현재 반 학생을 먼저 고르고, 그 가운데 생활지도곤란도 · 성적이 가장 비슷한 학생을 고릅니다.</div>` : ''}
-        <div class="hint" style="margin:0">위는 현재 반마다 남·여 첫 번째 학생이 가는 반입니다. 다음 학생부터 한 반씩 옮겨 가고, ${N}개 반을 다 돌면 거꾸로 돌아옵니다(ㄹ자). 한 바퀴를 못 채우고 남는 학생은 그 바퀴의 남은 반 가운데 그 성별 정원이 적은 반(같으면 전체 정원이 적은 반)에 들어가 반 인원이 고르게 됩니다.</div>
+        ${movedN ? `<div class="hint help-box" data-help="place"${helpOpen.has('place') ? '' : ' hidden'} style="margin:0">‘다시 배치하기’는 📌고정하거나 직접 옮긴 학생 · 결과 명단에서 받아온 반(${movedN + pinnedN}명)을 그대로 둡니다. 그 대신 그 반에 있던 같은 성별 학생 하나와 맞바꿔 반 인원을 맞춥니다. 한 반 아이들이 한 진급반에 몰리지 않게 같은 현재 반 학생을 먼저 고르고, 그 가운데 생활지도곤란도 · 성적이 가장 비슷한 학생을 고릅니다.</div>` : ''}
+        <div class="hint help-box" data-help="place"${helpOpen.has('place') ? '' : ' hidden'} style="margin:0">위는 현재 반마다 남·여 첫 번째 학생이 가는 반입니다. 다음 학생부터 한 반씩 옮겨 가고, ${N}개 반을 다 돌면 거꾸로 돌아옵니다(ㄹ자). 한 바퀴를 못 채우고 남는 학생은 그 바퀴의 남은 반 가운데 그 성별 정원이 적은 반(같으면 전체 정원이 적은 반)에 들어가 반 인원이 고르게 됩니다.</div>
       </div>
-      <div class="step"><b>② 순위·특이사항 · 균형</b>
-        <div class="hint" style="margin:0">성적 순위, 생활지도곤란도 순위, 쌍둥이 같은 특이사항을 넣으면 아래 학생 카드에 보입니다. 넣기만 해서는 옮기지 않습니다.</div>
+      <div class="step"><div class="step-h"><b>② 순위·특이사항 · 균형</b>${helpBtn('balance')}</div>
+        <div class="hint help-box" data-help="balance"${helpOpen.has('balance') ? '' : ' hidden'} style="margin:0">성적 순위, 생활지도곤란도 순위, 쌍둥이 같은 특이사항을 넣으면 아래 학생 카드에 보입니다. 넣기만 해서는 옮기지 않습니다.</div>
         <div class="row"><button data-tab="rank">순위·특이사항 넣기 →</button>
           <button data-act="balance" ${assigned ? '' : 'disabled'} title="같은 현재 반 · 같은 성별 학생끼리 진급반을 맞바꿔 반별 성적 · 곤란도 평균과 생활지도 곤란 · 특수 · 학습부진 학생 수를 고르게 합니다">⚖ 균형 맞추기</button></div>
-        <div class="hint" style="margin:0">‘균형 맞추기’는 같은 현재 반 · 같은 성별 학생끼리 진급반을 맞바꿔, 반마다 남녀별 성적 · 생활지도곤란도 평균 순위 차이가 ${BAL_GAP}위 안이 될 때까지 맞춥니다. 생활지도 곤란 학생과 특수학생은 함께 세어 반마다 1명 차이 안으로 나눕니다(특수학생이 있는 반은 생활지도 곤란 학생을 그만큼 덜 받음). 학습부진 학생도 1명 차이 안으로 나눕니다. 특수학생이 한 반에 몰려 있으면 먼저 나눕니다(특수학생 하나를 보내고 그 반의 같은 성별 학생 둘을 데려옴). 반 정원 · 남녀 정원은 그대로이고, 📌고정 · 직접 옮긴 학생은 옮기지 않으며 순위가 빈 학생은 맞바꾸지 않습니다. 옮긴 학생은 카드에 ‘가→나’로 보이고, 다시 배치해도 그대로 남습니다.</div>
+        <div class="hint help-box" data-help="balance"${helpOpen.has('balance') ? '' : ' hidden'} style="margin:0">‘균형 맞추기’는 같은 현재 반 · 같은 성별 학생끼리 진급반을 맞바꿔, 반마다 남녀별 성적 · 생활지도곤란도 평균 순위 차이가 ${BAL_GAP}위 안이 될 때까지 맞춥니다. 생활지도 곤란 학생과 특수학생은 함께 세어 반마다 1명 차이 안으로 나눕니다(특수학생이 있는 반은 생활지도 곤란 학생을 그만큼 덜 받음). 학습부진 학생도 1명 차이 안으로 나눕니다. 특수학생이 한 반에 몰려 있으면 먼저 나눕니다(특수학생 하나를 보내고 그 반의 같은 성별 학생 둘을 데려옴). 반 정원 · 남녀 정원은 그대로이고, 📌고정 · 직접 옮긴 학생은 옮기지 않으며 순위가 빈 학생은 맞바꾸지 않습니다. 옮긴 학생은 카드에 ‘가→나’로 보이고, 다시 배치해도 그대로 남습니다.</div>
         <div class="hint" style="margin:0">순위 ${left ? `<span class="badge b-warn">${left}명 남음</span>` : '<span class="badge b-ok">다 넣음</span>'} · 특이사항 ${tagged}명</div>
       </div>
-      <div class="step"><b>③ 교사 조정</b>
-        <div class="hint" style="margin:0">학생 카드를 다른 반으로 끌어다 놓으면 옮겨지고, 다른 학생 카드 위에 놓으면 서로 바뀝니다. 카드를 누르면 자세히 볼 수 있습니다.</div>
+      <div class="step"><div class="step-h"><b>③ 교사 조정</b>${helpBtn('adjust')}</div>
+        <div class="hint help-box" data-help="adjust"${helpOpen.has('adjust') ? '' : ' hidden'} style="margin:0">학생 카드를 다른 반으로 끌어다 놓으면 옮겨지고, 다른 학생 카드 위에 놓으면 서로 바뀝니다. 카드를 누르면 자세히 볼 수 있습니다.</div>
         <div class="row">
           <button data-act="relations">학생 관계 설정 (${S.relations.length})</button>
           <button data-act="undo" ${UI.history.length ? '' : 'disabled'} title="반을 옮기거나 배치한 것을 하나씩 되돌립니다">↶ 되돌리기${UI.history.length ? ` (${UI.history.length})` : ''}</button>
@@ -1493,11 +1700,15 @@ function renderBoard() {
     ${S.lastMsg ? `<div class="lastmsg">${esc(S.lastMsg)}</div>` : ''}
   </div>
   ${ws.length ? `<div class="panel"><h3>확인할 점</h3><div class="warns">${ws.map(w => `<div class="notice ${w.lv === 'err' ? 'err' : w.lv === 'info' ? 'info' : ''}">${esc(w.t)}${w.act ? ` <button data-act="${w.act}">관계 설정</button>` : ''}</div>`).join('')}</div></div>` : ''}
-  ${assigned ? `<div class="panel"><div class="bal-h"><h3>반별 균형${one == null ? '' : ` — ${one}반 학생 ${view.length}명`}</h3>
+  ${tw.pairs.length || tw.alone.length ? `<div class="panel"><div class="bal-h"><h3>쌍둥이 ${tw.pairs.length}쌍${tw.alone.length ? ` · 짝을 못 찾은 학생 ${tw.alone.length}명` : ''}</h3>${helpBtn('twin')}</div>
+    <div class="twins">${tw.pairs.map(twRow).join('')}${tw.alone.map(twAlone).join('')}</div>
+    <p class="hint help-box" data-help="twin"${helpOpen.has('twin') ? '' : ' hidden'}>쌍둥이로 표시한 학생을 짝지어 보여 줍니다(메모에 적힌 이름이나 같은 성으로 짝을 찾음). 학부모 의견대로 다른 반 / 같은 반을 누르면 ‘학생 관계’로 정해지고, 지금 배치가 어긋나면 한 학생을 같은 성별 · 비슷한 학생과 맞바꿔 바로 맞춥니다. 배치하기 · 다시 배치하기도 이 관계를 지킵니다.</p></div>` : ''}
+  ${assigned ? `<div class="panel"><div class="bal-h"><h3>반별 균형${one == null ? '' : ` — ${one}반 학생 ${view.length}명`}</h3>${helpBtn('baltable')}
     ${olds.length > 1 ? `<span class="hint" style="margin:0">현재 반별로 보기</span><div class="seg">${[['', '전체'], ...olds.map(o => [o, o + '반'])].map(([o, l]) => `<button class="${String(one ?? '') === String(o) ? 'on' : ''}" data-act="board-old" data-old="${o}">${l}</button>`).join('')}</div>` : ''}</div>
-    <div class="scroll"><table class="t balance"><thead><tr><th>반</th><th>남</th><th>여</th><th>계</th>${anySped ? '<th title="특수학생은 2명으로 셉니다">정원<br>(특수 2명)</th>' : ''}<th>합산<br>점수</th><th>성적<br>순위(남)</th><th>성적<br>순위(여)</th><th>곤란<br>순위(남)</th><th>곤란<br>순위(여)</th>${BAL_TAGS.map(t => `<th>${TAG[t].label.replace(' 곤란', '')}</th>`).join('')}<th class="l">${one == null ? '이전반에서 온 학생' : `${one}반 학생 (성적·곤란 순위)`}</th></tr></thead>
+    <div class="scroll"><table class="t balance"><thead><tr><th>반</th><th>남</th><th>여</th><th>계</th>${anySped ? `<th title="${seatNote()}">정원<br>(${seatHead})</th>` : ''}<th>합산<br>점수</th><th>성적<br>순위(남)</th><th>성적<br>순위(여)</th><th>곤란<br>순위(남)</th><th>곤란<br>순위(여)</th>${BAL_TAGS.map(t => `<th>${TAG[t].label.replace(' 곤란', '')}</th>`).join('')}<th class="l">${one == null ? '이전반에서 온 학생' : `${one}반 학생 (성적·곤란 순위)`}</th></tr></thead>
     <tbody>${balRows}</tbody></table></div>
-    <p class="hint">점수와 순위는 평균입니다. 합산 점수(성적 ${pct().learn} + 생활지도곤란도 ${pct().diff})는 높을수록 성적이 좋고 지도가 쉬운 반입니다. 순위는 숫자가 작을수록 성적은 잘하는 학생이, 곤란도는 지도가 어려운 학생이 많습니다. ${who} 평균보다 눈에 띄게 작은 반은 <span class="badge" style="background:#fff0e6;color:#a53a12">주황</span>, 큰 반은 <span class="badge" style="background:#eef3ff;color:#1f4fae">파랑</span>입니다. ${who} 평균: 합산 ${fmtTotal(mean(view.map(s => tot[s.id])))} · 성적 ${fmtAvg(avgOf(view, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(view, 'diffRank'))}${one == null ? '' : `<br>${one}반 학생만 셉니다. 아래 학생 카드도 ${one}반 학생만 보이고, 끌어 옮기면 그대로 옮겨집니다.`}</p></div>` : ''}
+    <p class="hint help-box" data-help="baltable"${helpOpen.has('baltable') ? '' : ' hidden'}>점수와 순위는 평균입니다. 합산 점수(성적 ${pct().learn} + 생활지도곤란도 ${pct().diff})는 높을수록 성적이 좋고 지도가 쉬운 반입니다. 순위는 숫자가 작을수록 성적은 잘하는 학생이, 곤란도는 지도가 어려운 학생이 많습니다. ${who} 평균보다 눈에 띄게 작은 반은 <span class="badge" style="background:#fff0e6;color:#a53a12">주황</span>, 큰 반은 <span class="badge" style="background:#eef3ff;color:#1f4fae">파랑</span>입니다.</p>
+    <p class="hint">${who} 평균: 합산 ${fmtTotal(mean(view.map(s => tot[s.id])))} · 성적 ${fmtAvg(avgOf(view, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(view, 'diffRank'))}${one == null ? '' : `<br>${one}반 학생만 셉니다. 아래 학생 카드도 ${one}반 학생만 보이고, 끌어 옮기면 그대로 옮겨집니다.`}</p></div>` : ''}
   ${assigned && one != null ? `<div class="notice info" style="margin-bottom:12px">${one}반 학생만 보고 있습니다 (${view.length}명) <button data-act="board-old" data-old="">전체 보기</button></div>` : ''}
   ${assigned ? `<div class="board" style="--n:${cols.length};--rows:${groups.length + 1}">${cols.join('')}</div>`
     : `<div class="panel"><div class="empty"><b>아직 반을 나누지 않았습니다</b>위의 ‘배치하기’를 누르면 규칙대로 나눕니다. 순위는 나중에 넣어도 됩니다.<br>학생 ${S.students.length}명 · ${N}개 반</div></div>`}`;
@@ -1525,8 +1736,9 @@ function renderSave() {
       <button data-act="work-save" ${has ? '' : 'disabled'}>작업 파일 저장</button>
       <button data-act="work-load">작업 파일 불러오기</button>
       <button data-act="print" ${has ? '' : 'disabled'}>🖨 인쇄</button>
+      ${helpBtn('save')}
     </div>
-    <p class="hint">한글 파일은 .hwpx 형식입니다. 한글 2014 이상에서 바로 열립니다. 서식은 2027학년도 학급편성 계획의 붙임 서식대로입니다(서식1에 생년월일, 서식2에 학부모연락처 칸 없음). 서식1의 담임 이름은 1단계 ‘불러온 학급’ 표에서 적을 수 있습니다.</p>
+    <p class="hint help-box" data-help="save"${helpOpen.has('save') ? '' : ' hidden'}>한글 파일은 .hwpx 형식입니다. 한글 2014 이상에서 바로 열립니다. 서식은 2027학년도 학급편성 계획의 붙임 서식대로입니다(서식1에 생년월일, 서식2에 학부모연락처 칸 없음). 서식1의 담임 이름은 1단계 ‘불러온 학급’ 표에서 적을 수 있습니다.</p>
   </div>
   <div class="panel">
     <div class="seg">${kinds.map(([k, l]) => `<button class="${UI.preview === k ? 'on' : ''}" data-act="preview" data-kind="${k}">${l}</button>`).join('')}</div>
@@ -1639,7 +1851,8 @@ function relationRows(filterId) {
 }
 function openRelations(prefA) {
   openModal('학생 관계 설정', `
-    <p class="hint" style="margin-top:0">사이가 안 좋은 학생은 ‘다른 반’, 함께 있어야 하는 학생은 ‘같은 반’으로 정하세요. 자동으로 옮기지는 않고, 지켜지지 않으면 ‘확인할 점’과 학생 카드가 빨갛게 나옵니다. 같은 반에 놓인 동명이인은 따로 정하지 않아도 알려 줍니다.</p>
+    <p class="hint" style="margin-top:0">사이가 안 좋은 학생은 ‘다른 반’, 함께 있어야 하는 학생은 ‘같은 반’으로 정하세요. ${helpBtn('rel')}</p>
+    ${helpBox('rel', '배치하기 · 다시 배치하기는 이 관계를 지키도록 한 학생을 같은 성별 · 비슷한 학생과 맞바꿉니다(📌고정한 학생은 옮기지 않음). 그래도 지켜지지 않으면 ‘확인할 점’과 학생 카드가 빨갛게 나옵니다. 같은 반에 놓인 동명이인은 따로 정하지 않아도 알려 줍니다.', 'p')}
     <div class="form-grid">
       <label>학생 1<select id="rel-a">${studentOptions()}</select></label>
       <label>학생 2<select id="rel-b">${studentOptions()}</select></label>
@@ -1784,6 +1997,18 @@ document.addEventListener('click', e => {
     case 'undo': undo(); return;
     case 'balance': runBalance(); return;
     case 'relations': openRelations(); return;
+    case 'help': {
+      const k = b.dataset.key, on = !helpOpen.has(k);
+      if (on) helpOpen.add(k); else helpOpen.delete(k);
+      $$(`[data-help="${k}"]`).forEach(x => { x.hidden = !on; });
+      $$(`[data-act="help"][data-key="${k}"]`).forEach(x => { x.classList.toggle('on', on); x.setAttribute('aria-expanded', on); });
+      return;
+    }
+    case 'twin': {
+      const pick = $(`[data-twin-pick="${b.dataset.a}"]`);
+      setTwin(b.dataset.a, b.dataset.b || (pick && pick.value) || '', b.dataset.type);
+      return;
+    }
     case 'add-rel': {
       const a = $('#rel-a').value, bb = $('#rel-b').value;
       if (!a || !bb || a === bb) return toast('서로 다른 두 학생을 골라 주세요', true);
