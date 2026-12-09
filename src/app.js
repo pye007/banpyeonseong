@@ -1311,6 +1311,9 @@ function warnings() {
   }
   const on = oldClasses().length;
   if (on > 1 && on !== N) out.push({ lv: 'info', t: `현재 반은 ${on}개인데 진급 학급 수는 ${N}개로 되어 있습니다. 다르면 1단계 ‘기본 설정’에서 고친 뒤 다시 배치해 주세요.` });
+  // 특수학급 + 전출예정: 곧 떠나는 학생으로 보고 0명으로 센다. 표에는 특수학급 ‘전출 1’로 보여, 특수학생이 있는 반처럼 보일 수 있다
+  const both = S.students.filter(s => leaving(s) && s.tags.includes(SPED));
+  if (both.length) out.push({ lv: 'info', t: `${both.map(s => `${s.name}(${s.oldClass}반 ${s.oldNo}번${validClass(s) ? ` → ${className(s.newClass)}반` : ''})`).join(', ')}: 특수학급과 전출예정이 함께 표시되어 있어 곧 떠나는 학생으로 보고 반 인원과 균형 맞추기에서 뺐습니다(특수학생 반으로 치지 않음). 전출하지 않는 학생이면 전출예정 표시를 끄고 ‘다시 배치하기’ → ‘균형 맞추기’를 눌러 주세요. 그러면 특수학생 2명으로 세고, 그 반은 생활지도 곤란 학생을 덜 받습니다.` });
   const tg = twinGroups();
   const twins = [...tg.groups.filter(g => g.type === '' || g.type === 'some').flatMap(g => g.ms), ...tg.alone.filter(s => !S.relations.some(r => r.a === s.id || r.b === s.id))];
   if (twins.length) out.push({ lv: 'info', t: `쌍둥이 학생 ${twins.map(s => s.name).join(', ')} — 아래 ‘쌍둥이’ 칸에서 학부모 의견에 따라 다른 반 / 같은 반을 눌러 정해 주세요` });
@@ -1670,7 +1673,7 @@ function renderBoard() {
       <div class="cnt"><span class="badge b-m">남 ${n('남')}${plus('남')}</span> <span class="badge b-f">여 ${n('여')}${plus('여')}</span></div>
       <div class="stat">평균 합산 <b class="tot">${fmtTotal(mean(list.map(s => tot[s.id])))}</b></div>
       <div class="stat">평균 순위 성적 ${fmtAvg(avgOf(list, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(list, 'diffRank'))}</div>
-      <div class="stat">${TAGS.map(tg => { const k = list.filter(s => s.tags.includes(tg.key)).length; return k ? `<span class="tg ${tg.cls}">${tg.short}${k}</span>` : ''; }).join(' ')}</div></div>
+      <div class="stat">${TAGS.map(tg => { const k = list.filter(s => s.tags.includes(tg.key) && (tg.key === LEAVE || !leaving(s))).length; return k ? `<span class="tg ${tg.cls}">${tg.short}${k}</span>` : ''; }).join(' ')}</div></div>
       ${groups.map(g => `<div class="sec ${g === '여' ? 'f' : ''}"><h4>${label} ${g ? g + '학생' : '성별 없음'} ${n(g)}명</h4>${list.filter(s => s.gender === g).sort(sorter).map(card).join('')}</div>`).join('')}</div>`;
   };
   const un = view.filter(s => s.newClass == null || s.newClass >= N);
@@ -1688,12 +1691,21 @@ function renderBoard() {
   const seatHead = [S.students.some(s => seatOf(s) === 2) && '특수 2명', S.students.some(leaving) && '전출 0명'].filter(Boolean).join(' · ');
   const who = one == null ? '학년' : one + '반';
   const pupil = s => `<span class="${s.gender === '여' ? 'nf' : 'nm'}">${esc(s.name)}</span> ${s.learnRank ?? '–'}·${s.diffRank ?? '–'}`;
+  // 특이사항 칸은 균형 맞추기처럼 남는 학생만 센다. 전출예정 학생의 특이사항은 ‘전출 1’로 따로 보인다(특수학급 + 전출예정이면 특수 0명)
+  // 특수학생이 있으면 균형 맞추기가 함께 세는 ‘생활지도 + 특수’ 칸을 특수학급 칸 뒤에 둔다
+  const comb = S.students.some(s => seatOf(s) === 2), balCols = BAL_TAGS.flatMap(t => (t === SPED && comb ? [t, 'comb'] : [t]));
+  const combNote = '균형 맞추기는 생활지도 곤란 학생과 특수학생을 함께 세어 반마다 1명 차이 안으로 나눕니다(특수학생이 있는 반은 생활지도 곤란 학생을 그만큼 덜 받음). 전출예정 학생은 세지 않습니다';
+  const tagCell = (list, t) => {
+    if (t === 'comb') return `<td class="num" title="${combNote}"><b>${list.filter(s => !leaving(s)).reduce((v, s) => v + BAL_COUNTS[0].of(s), 0) || ''}</b></td>`;
+    const has = list.filter(s => s.tags.includes(t)), gone = t === LEAVE ? 0 : has.filter(leaving).length;
+    return `<td class="num">${has.length - gone || ''}${gone ? `<small class="plus minus" style="white-space:nowrap" title="전출예정 학생이라 세지 않습니다">전출&nbsp;${gone}</small>` : ''}</td>`;
+  };
   const balRows = cl.map(c => {
     const list = view.filter(s => s.newClass === c);
     const gc = g => { const l = list.filter(s => s.gender === g); return `<td class="num">${l.length}${plusSped(l)}</td>`; };
     return `<tr><td><b>${className(c)}반</b></td>${gc('남')}${gc('여')}<td class="num"><b>${list.length}</b></td>${anySped ? `<td class="num"><b>${seats(list)}</b></td>` : ''}
       ${cellAvg(list, s => tot[s.id])}${RANKS.flatMap(r => GENDERS.map(g => cellAvg(list, s => s[r.key], s => s.gender === g))).join('')}
-      ${BAL_TAGS.map(t => `<td class="num">${list.filter(s => s.tags.includes(t)).length || ''}</td>`).join('')}
+      ${balCols.map(t => tagCell(list, t)).join('')}
       <td class="l" style="font-size:12px">${one == null ? olds.map(o => `${o}반 ${list.filter(s => s.oldClass === o).length}`).join(' · ')
         : [...list].sort((a, b) => GENDERS.indexOf(a.gender) - GENDERS.indexOf(b.gender) || byRank('learnRank')(a, b)).map(pupil).join(', ')}</td></tr>`;
   }).join('');
@@ -1751,7 +1763,7 @@ function renderBoard() {
     <p class="hint help-box" data-help="twin"${helpOpen.has('twin') ? '' : ' hidden'}>쌍둥이로 표시한 학생을 짝지어 보여 줍니다(메모에 적힌 이름이나 같은 성으로 짝을 찾음 · 성이 같은 학생이 셋이면 세쌍둥이로 묶음). 학부모 의견대로 다른 반 / 같은 반을 누르면 ‘학생 관계’로 정해지고, 지금 배치가 어긋나면 한 학생을 같은 성별 · 비슷한 학생과 맞바꿔 바로 맞춥니다. 세쌍둥이는 ‘모두 다른 반’ / ‘모두 같은 반’을 누르면 세 학생 사이 관계가 한꺼번에 정해집니다. 짝을 못 찾은 학생에게 짝을 고르면, 그 짝이 이미 쌍둥이 묶음에 있을 때 그 묶음 모두와 함께 정해집니다. 배치하기 · 다시 배치하기도 이 관계를 지킵니다.</p></div>` : ''}
   ${assigned ? `<div class="panel"><div class="bal-h"><h3>반별 균형${one == null ? '' : ` — ${one}반 학생 ${view.length}명`}</h3>${helpBtn('baltable')}
     ${olds.length > 1 ? `<span class="hint" style="margin:0">현재 반별로 보기</span><div class="seg">${[['', '전체'], ...olds.map(o => [o, o + '반'])].map(([o, l]) => `<button class="${String(one ?? '') === String(o) ? 'on' : ''}" data-act="board-old" data-old="${o}">${l}</button>`).join('')}</div>` : ''}</div>
-    <div class="scroll"><table class="t balance"><thead><tr><th>반</th><th>남</th><th>여</th><th>계</th>${anySped ? `<th title="${seatNote()}">정원<br>(${seatHead})</th>` : ''}<th>합산<br>점수</th><th>성적<br>순위(남)</th><th>성적<br>순위(여)</th><th>곤란<br>순위(남)</th><th>곤란<br>순위(여)</th>${BAL_TAGS.map(t => `<th>${TAG[t].label.replace(' 곤란', '')}</th>`).join('')}<th class="l">${one == null ? '이전반에서 온 학생' : `${one}반 학생 (성적·곤란 순위)`}</th></tr></thead>
+    <div class="scroll"><table class="t balance"><thead><tr><th>반</th><th>남</th><th>여</th><th>계</th>${anySped ? `<th title="${seatNote()}">정원<br>(${seatHead})</th>` : ''}<th>합산<br>점수</th><th>성적<br>순위(남)</th><th>성적<br>순위(여)</th><th>곤란<br>순위(남)</th><th>곤란<br>순위(여)</th>${balCols.map(t => (t === 'comb' ? `<th title="${combNote}">생활지도<br>+ 특수</th>` : `<th>${TAG[t].label.replace(' 곤란', '')}</th>`)).join('')}<th class="l">${one == null ? '이전반에서 온 학생' : `${one}반 학생 (성적·곤란 순위)`}</th></tr></thead>
     <tbody>${balRows}</tbody></table></div>
     <p class="hint help-box" data-help="baltable"${helpOpen.has('baltable') ? '' : ' hidden'}>점수와 순위는 평균입니다. 합산 점수(성적 ${pct().learn} + 생활지도곤란도 ${pct().diff})는 높을수록 성적이 좋고 지도가 쉬운 반입니다. 순위는 숫자가 작을수록 성적은 잘하는 학생이, 곤란도는 지도가 어려운 학생이 많습니다. ${who} 평균보다 눈에 띄게 작은 반은 <span class="badge" style="background:#fff0e6;color:#a53a12">주황</span>, 큰 반은 <span class="badge" style="background:#eef3ff;color:#1f4fae">파랑</span>입니다.</p>
     <p class="hint">${who} 평균: 합산 ${fmtTotal(mean(view.map(s => tot[s.id])))} · 성적 ${fmtAvg(avgOf(view, 'learnRank'))} · 곤란 ${fmtAvg(avgOf(view, 'diffRank'))}${one == null ? '' : `<br>${one}반 학생만 셉니다. 아래 학생 카드도 ${one}반 학생만 보이고, 끌어 옮기면 그대로 옮겨집니다.`}</p></div>` : ''}

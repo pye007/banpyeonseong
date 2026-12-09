@@ -640,6 +640,27 @@ for (const t of [...app.form1Blocks(1), ...app.form2Blocks(0), ...app.form3Block
     console.log('세쌍둥이', tri.map(id => app.className(get(id).newClass)).join(' · '));
   }
 
+  // 20-2) 특수학급 + 전출예정인 학생은 0명(곧 떠남): 균형 맞추기에서 특수학생으로 치지 않고, 확인할 점에서 알려 준다.
+  // 전출예정을 끄고 다시 배치 → 균형 맞추기 하면 특수학생으로 세어 그 반은 생활지도 곤란 학생을 덜 받는다(생활지도 + 특수 차이 1 안)
+  {
+    const st = make(Array(7).fill([12, 12])).map(s => ({ ...s, learnRank: s.oldNo, diffRank: ((s.oldNo * 7) % 24) + 1, tags: [] }));
+    const tag = (id, ...t) => st.find(s => s.id === id).tags.push(...t);
+    tag('1남4', '특수학급'); tag('4남9', '특수학급', '전출예정');
+    for (let c = 1; c <= 7; c++) { tag(`${c}남2`, '생활지도'); tag(`${c}여5`, '생활지도'); if (c !== 4) tag(`${c}여11`, '전출예정'); }
+    load(st, { settings: { numClasses: 7 } });
+    app.runPlace(); app.runBalance();
+    const comb = () => [0, 1, 2, 3, 4, 5, 6].map(c => app.S.students.filter(s => s.newClass === c && !s.tags.includes('전출예정')).reduce((v, s) => v + s.tags.includes('생활지도') + s.tags.includes('특수학급'), 0));
+    assert(spread(comb()) <= 1, `생활지도 + 특수 ${comb()}`);
+    assert(app.warnings().some(w => /가짜4남9\(4반 9번 → .반\): 특수학급과 전출예정이 함께/.test(w.t)), JSON.stringify(app.warnings()));
+    const before = comb().join(' ');
+    const sp = app.S.students.find(s => s.id === '4남9');
+    sp.tags = ['특수학급'];
+    app.runPlace(); app.runBalance();
+    assert(spread(comb()) <= 1, `전출예정을 끈 뒤 생활지도 + 특수 ${comb()}`);
+    assert(!app.warnings().some(w => /특수학급과 전출예정/.test(w.t)));
+    console.log('특수 + 전출예정은 특수로 치지 않음', before, '→ 전출예정 끄면', comb().join(' '));
+  }
+
   // 21) 정원이 고르게 나뉘지 않으면(22 · 23) 특수학생이 있는 반은 적은 쪽이 되지 않는다. 적은 쪽이면 특수학생 반의 실제 학생이 2명 적다
   // (정원 22 = 실제 21명 + 1, 다른 반 23명). 7개 반 · 전출예정이 반마다 하나여도, 다시 눌러도 같다
   {
